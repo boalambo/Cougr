@@ -45,4 +45,8 @@ pub enum ZKError {
     InvalidProofComposition = 28,
     /// A Merkle proof's path does not lead to the leaf index it claims.
     LeafIndexMismatch = 29,
+    /// The public input selected for entity binding does not equal the entity ID.
+    EntityBindingMismatch = 30,
+    /// The statement has already been accepted by this contract.
+    StatementAlreadyVerified = 31,
 }

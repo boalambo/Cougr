@@ -11,6 +11,12 @@
   possession with `PopVerifiedKey::verify`. The previous behaviour is kept as
   `bls12_381_verify_aggregated_same_msg_unchecked`, for keys whose proofs were
   already checked.
+- **Breaking for the experimental ZK verification helpers.**
+  `verify_proofs_with` and `verify_proofs_system` now require a `binding_index`
+  identifying the public input equal to the entity ID. Successful statements
+  are consumed once per verification key and public-input vector using a
+  persistent contract-storage nullifier; circuits must expose the entity ID as
+  a public input. Update callers and circuits before upgrading.
 - **Breaking for Beta accounts users.** The `SignedIntent` action hash now binds
   the account and target contract and encodes symbols by content. Recompute and
   re-sign outstanding intents using the new [byte layout](docs/ACCOUNT_KERNEL.md#signed-intent-schema).
