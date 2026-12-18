@@ -2,7 +2,7 @@
 //!
 //! Tests full game-loop patterns: spawn -> add components -> run systems -> query -> verify.
 
-use cougr_core::scheduler::SimpleScheduler;
+use cougr_core::scheduler::{ScheduleStage, SimpleScheduler, SystemConfig};
 use cougr_core::{
     query::SimpleQueryCache, CommandQueue, ComponentStorage, GameApp, Plugin, SimpleWorld,
 };
@@ -157,6 +157,92 @@ fn test_plugin_app_lifecycle() {
     let world = app.into_world();
     assert!(world.has_component(e1, &symbol_short!("pos")));
     assert!(world.has_component(e1, &symbol_short!("score")));
+}
+
+#[test]
+fn test_game_app_change_tracking_spans_stages_and_clears_on_next_tick() {
+    let env = Env::default();
+    let mut app = GameApp::new(&env);
+    app.enable_change_tracking();
+
+    let entity = app.world_mut().spawn_entity();
+    app.world_mut().add_component(
+        entity,
+        symbol_short!("existing"),
+        Bytes::from_array(&env, &[0]),
+    );
+    app.world_mut().add_component(
+        entity,
+        symbol_short!("remove_me"),
+        Bytes::from_array(&env, &[0]),
+    );
+    let despawned_entity = app.world_mut().spawn_entity();
+    app.world_mut().add_component(
+        despawned_entity,
+        symbol_short!("despawned"),
+        Bytes::from_array(&env, &[0]),
+    );
+
+    app.add_context_system_with_config(
+        "update_components",
+        move |context| {
+            if context.change_tracker().unwrap().tick() == 1 {
+                let health = Bytes::from_array(context.env(), &[100]);
+                let existing = Bytes::from_array(context.env(), &[1]);
+                let queued = Bytes::from_array(context.env(), &[1]);
+                context
+                    .world_mut()
+                    .add_component(entity, symbol_short!("health"), health);
+                context.add_component(entity, symbol_short!("existing"), existing);
+                context
+                    .commands()
+                    .add_component(entity, symbol_short!("queued"), queued);
+                context
+                    .commands()
+                    .remove_component(entity, symbol_short!("remove_me"));
+                context.commands().despawn(despawned_entity);
+            }
+        },
+        SystemConfig::new().in_stage(ScheduleStage::Update),
+    );
+    app.add_context_system_with_config(
+        "observe_changes",
+        move |context| {
+            let tracker = context.change_tracker().unwrap();
+            if tracker.tick() == 1 {
+                assert!(tracker.was_added(entity, &symbol_short!("health")));
+                assert!(tracker.was_added(entity, &symbol_short!("queued")));
+                assert!(tracker.was_modified(entity, &symbol_short!("existing")));
+                assert!(tracker.was_removed(entity, &symbol_short!("remove_me")));
+                assert!(tracker.was_removed(despawned_entity, &symbol_short!("despawned")));
+            } else {
+                assert_eq!(tracker.change_count(), 0);
+            }
+        },
+        SystemConfig::new().in_stage(ScheduleStage::PostUpdate),
+    );
+
+    app.run(&env).unwrap();
+    assert_eq!(app.change_tracker().unwrap().tick(), 1);
+    app.run(&env).unwrap();
+    assert_eq!(app.change_tracker().unwrap().tick(), 2);
+}
+
+#[test]
+fn test_game_app_change_tracking_is_disabled_by_default() {
+    let env = Env::default();
+    let mut app = GameApp::new(&env);
+    app.add_system(
+        "write_without_tracking",
+        |world: &mut SimpleWorld, env: &Env| {
+            let entity = world.spawn_entity();
+            world.add_component(entity, symbol_short!("marker"), Bytes::new(env));
+        },
+    );
+
+    app.run(&env).unwrap();
+
+    assert!(app.change_tracker().is_none());
 }
 
 #[test]

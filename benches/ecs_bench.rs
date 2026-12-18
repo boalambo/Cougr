@@ -224,6 +224,47 @@ fn bench_scheduler_validation_and_execution() {
     );
 }
 
+fn bench_scheduler_change_tracking() {
+    print_header("Scheduler Change Tracking");
+    const ENTITY_COUNT: usize = 100;
+    const TICKS: usize = 50;
+
+    for tracking_enabled in [false, true] {
+        let env = Env::default();
+        let mut world = SimpleWorld::new(&env);
+        for _ in 0..ENTITY_COUNT {
+            let entity = world.spawn_entity();
+            world.add_component(entity, symbol_short!("pos"), Bytes::from_slice(&env, &[0]));
+        }
+
+        let mut scheduler = SimpleScheduler::new();
+        if tracking_enabled {
+            scheduler.enable_change_tracking();
+        }
+        let mut value = 0u8;
+        scheduler.add_context_system("mutate", move |context| {
+            value = value.wrapping_add(1);
+            let data = Bytes::from_slice(context.env(), &[value]);
+            context.add_component(1, symbol_short!("pos"), data);
+        });
+
+        let start = Instant::now();
+        for _ in 0..TICKS {
+            scheduler.run_all(&mut world, &env).unwrap();
+        }
+        let elapsed = start.elapsed();
+        let mode = if tracking_enabled {
+            "tracking enabled"
+        } else {
+            "tracking disabled (baseline)"
+        };
+        println!(
+            "  {mode}: {elapsed:?} ({:.1} us/tick, {ENTITY_COUNT} entities, {TICKS} ticks)",
+            per_op_us(elapsed, TICKS)
+        );
+    }
+}
+
 fn populate_simple_world(
     env: &Env,
     count: usize,
@@ -391,6 +432,7 @@ fn main() {
     bench_query_paths();
     bench_query_cache_invalidation();
     bench_scheduler_validation_and_execution();
+    bench_scheduler_change_tracking();
     bench_backend_query_comparison();
     bench_backend_mutation_comparison();
     println!("\n=== Done ===");

@@ -1,13 +1,18 @@
+use crate::change_tracker::ChangeTracker;
 use crate::commands::CommandQueue;
+use crate::component::ComponentStorage;
 use crate::scheduler::{ScheduleStage, SystemConfig};
-use crate::simple_world::SimpleWorld;
+use crate::simple_world::{EntityId, SimpleWorld};
 use alloc::string::{String, ToString};
+use soroban_sdk::{Bytes, Symbol};
 
 /// Execution context for the Soroban-first `SimpleWorld` system API.
 pub struct SystemContext<'w, 'e, 'c> {
     world: &'w mut SimpleWorld,
     env: &'e soroban_sdk::Env,
     commands: &'c mut CommandQueue,
+    change_tracker: Option<&'c mut ChangeTracker>,
+    world_before_mut: Option<SimpleWorld>,
 }
 
 impl<'w, 'e, 'c> SystemContext<'w, 'e, 'c> {
@@ -20,6 +25,23 @@ impl<'w, 'e, 'c> SystemContext<'w, 'e, 'c> {
             world,
             env,
             commands,
+            change_tracker: None,
+            world_before_mut: None,
+        }
+    }
+
+    pub(crate) fn with_change_tracker(
+        world: &'w mut SimpleWorld,
+        env: &'e soroban_sdk::Env,
+        commands: &'c mut CommandQueue,
+        change_tracker: &'c mut ChangeTracker,
+    ) -> Self {
+        Self {
+            world,
+            env,
+            commands,
+            change_tracker: Some(change_tracker),
+            world_before_mut: None,
         }
     }
 
@@ -27,8 +49,73 @@ impl<'w, 'e, 'c> SystemContext<'w, 'e, 'c> {
         self.world
     }
 
+    /// Access the raw world directly. When tracking is enabled, changes are
+    /// detected after the system returns; use context mutation methods to avoid
+    /// diffing the world.
     pub fn world_mut(&mut self) -> &mut SimpleWorld {
+        if self.change_tracker.is_some() && self.world_before_mut.is_none() {
+            self.world_before_mut = Some(self.world.clone());
+        }
         self.world
+    }
+
+    /// Spawn an entity in the current world.
+    pub fn spawn_entity(&mut self) -> EntityId {
+        self.world.spawn_entity()
+    }
+
+    /// Add a component and record whether it was added or modified.
+    pub fn add_component(&mut self, entity_id: EntityId, component_type: Symbol, data: Bytes) {
+        self.add_component_with_storage(entity_id, component_type, data, ComponentStorage::Table);
+    }
+
+    /// Add a component with explicit storage and record the mutation.
+    pub fn add_component_with_storage(
+        &mut self,
+        entity_id: EntityId,
+        component_type: Symbol,
+        data: Bytes,
+        storage: ComponentStorage,
+    ) {
+        let existed = self.world.has_component(entity_id, &component_type);
+        self.world
+            .add_component_with_storage(entity_id, component_type.clone(), data, storage);
+        if self.world_before_mut.is_none() {
+            if let Some(tracker) = self.change_tracker.as_deref_mut() {
+                if existed {
+                    tracker.record_modify(entity_id, component_type);
+                } else {
+                    tracker.record_add(entity_id, component_type);
+                }
+            }
+        }
+    }
+
+    /// Remove a component and record it when the component existed.
+    pub fn remove_component(&mut self, entity_id: EntityId, component_type: &Symbol) -> bool {
+        let removed = self.world.remove_component(entity_id, component_type);
+        if removed && self.world_before_mut.is_none() {
+            if let Some(tracker) = self.change_tracker.as_deref_mut() {
+                tracker.record_remove(entity_id, component_type.clone());
+            }
+        }
+        removed
+    }
+
+    /// Despawn an entity and record removals for its components.
+    pub fn despawn_entity(&mut self, entity_id: EntityId) {
+        if let Some(types) = self.world.entity_components.get(entity_id) {
+            if self.world_before_mut.is_none() {
+                if let Some(tracker) = self.change_tracker.as_deref_mut() {
+                    for index in 0..types.len() {
+                        if let Some(component_type) = types.get(index) {
+                            tracker.record_remove(entity_id, component_type);
+                        }
+                    }
+                }
+            }
+        }
+        self.world.despawn_entity(entity_id);
     }
 
     pub fn env(&self) -> &soroban_sdk::Env {
@@ -37,6 +124,19 @@ impl<'w, 'e, 'c> SystemContext<'w, 'e, 'c> {
 
     pub fn commands(&mut self) -> &mut CommandQueue {
         self.commands
+    }
+
+    /// Access the tracker for this scheduled run when change tracking is enabled.
+    pub fn change_tracker(&self) -> Option<&ChangeTracker> {
+        self.change_tracker.as_deref()
+    }
+
+    pub(crate) fn record_pending_world_changes(&mut self) {
+        if let Some(before) = self.world_before_mut.take() {
+            if let Some(tracker) = self.change_tracker.as_deref_mut() {
+                tracker.record_world_changes(&before, self.world);
+            }
+        }
     }
 }
 
