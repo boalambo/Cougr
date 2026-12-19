@@ -26,6 +26,20 @@
   verifying a proof), `bls12_381_hash_message`, and the distinct
   `BLS12_381_SIG_DST` and `BLS12_381_POP_DST` domain separation tags.
 
+- **Opt-in change tracking for scheduled systems in `cougr_core`** - new public
+  API so systems can ask which components were added, modified or removed
+  during the current run: `GameApp::enable_change_tracking`,
+  `GameApp::change_tracker`, `SimpleScheduler::enable_change_tracking`,
+  `SimpleScheduler::change_tracker`, and `SystemContext::change_tracker`,
+  plus the tracked mutation methods `SystemContext::spawn_entity`,
+  `SystemContext::add_component`, `SystemContext::add_component_with_storage`,
+  `SystemContext::remove_component`, and `SystemContext::despawn_entity`.
+  Tracking is disabled by default and adds no tracker state or work when off.
+  Changes from `CommandQueue` and the context mutation methods are recorded, and
+  one tracker spans all stages of a full run. Raw `SimpleWorld` access outside
+  the context cannot be tracked. See the tick boundary in
+  [ECS Core](docs/ECS_CORE.md#change-tracking).
+
 - **Fallible systems in `cougr_core`** - new public API so a system can
   return a typed error instead of panicking: `SystemError`,
   `FallibleSystem`, `FallibleContextSystem`, `FallibleWorldSystem`,
