@@ -11,8 +11,15 @@ pub struct WorldMetadata {
     pub version: u64,
     /// Total number of live entities.
     pub entity_count: u32,
-    /// List of all live entity IDs.
-    pub entity_ids: soroban_sdk::Vec<u32>,
+}
+
+#[contracttype]
+#[derive(Clone, Debug)]
+pub(super) struct LegacyWorldMetadata {
+    pub(super) next_entity_id: u32,
+    pub(super) version: u64,
+    pub(super) entity_count: u32,
+    pub(super) entity_ids: soroban_sdk::Vec<u32>,
 }
 
 /// Cached entity data loaded from persistent storage.
@@ -51,22 +58,6 @@ pub(super) fn component_types_without(
     for i in 0..component_types.len() {
         if let Some(existing) = component_types.get(i) {
             if &existing != component_type {
-                filtered.push_back(existing);
-            }
-        }
-    }
-    filtered
-}
-
-pub(super) fn entity_ids_without(
-    entity_ids: &soroban_sdk::Vec<EntityId>,
-    entity_id: EntityId,
-) -> soroban_sdk::Vec<EntityId> {
-    let env = entity_ids.env().clone();
-    let mut filtered = soroban_sdk::Vec::new(&env);
-    for i in 0..entity_ids.len() {
-        if let Some(existing) = entity_ids.get(i) {
-            if existing != entity_id {
                 filtered.push_back(existing);
             }
         }

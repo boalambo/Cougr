@@ -22,6 +22,8 @@ pub enum CougrError {
     ResourceNotFound = 6,
     /// Storage operation failed
     StorageError = 7,
+    /// Persistent StorageWorld metadata uses an unsupported layout
+    StorageLayoutMismatch = 8,
 }
 
 /// Convenience type alias for Results using CougrError
