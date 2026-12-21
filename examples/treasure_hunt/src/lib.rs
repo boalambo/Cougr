@@ -420,8 +420,11 @@ fn recompute_fog_root(env: &Env, explored: &Map<u32, bool>, max_cells: u32) -> B
     for cell_idx in 0..max_cells {
         let is_seen = explored.get(cell_idx).unwrap_or(false);
         if is_seen {
+            // The tree picks a slot from the key's first two bytes, so the cell
+            // index goes in little-endian: big-endian would put every cell below
+            // 65536 in slot 0.
             let mut key = [0u8; 32];
-            key[0..4].copy_from_slice(&cell_idx.to_be_bytes());
+            key[0..4].copy_from_slice(&cell_idx.to_le_bytes());
             let value = [1u8; 32];
             smt.insert(env, &key, &value).unwrap_or_else(|_| {
                 panic_with_error!(env, TreasureHuntError::InvalidProof);

@@ -26,4 +26,6 @@ pub enum StandardsError {
     OperationAlreadyExecuted = 78,
     ExecutionNotLocked = 79,
     ScheduleOverflow = 80,
+    QueueFull = 81,
+    OperationActionMismatch = 82,
 }

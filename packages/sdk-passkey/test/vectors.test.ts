@@ -3,11 +3,13 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 
 import {
+  derToRawSignature,
   fromHex,
   mapAssertion,
   mapRegistration,
   PasskeyError,
   sha256,
+  toBase64Url,
   toContractKey,
   toHex,
   utf8,
@@ -23,6 +25,24 @@ interface Vectors {
     clientDataHash: string;
     messageHex: string;
     signCount: number;
+  };
+  realAssertion: {
+    rpId: string;
+    origin: string;
+    actionHash: string;
+    challenge: string;
+    publicKey: string;
+    authenticatorData: string;
+    clientDataJSON: string;
+    clientDataHash: string;
+    messageHex: string;
+    signature: string;
+    signatureDer: string;
+  };
+  realRawProof: {
+    actionHash: string;
+    signature: string;
+    signatureDer: string;
   };
   signatureVectors: { derHex: string; rawHex: string }[];
   registration: {
@@ -150,6 +170,30 @@ test('authenticatorData bound to another rpId is rejected', async () => {
     ),
     (error: unknown) => codeOf(error) === 'RP_ID_HASH_MISMATCH',
   );
+});
+
+test('the committed real assertion maps to its signed message and raw signature', async () => {
+  const assertion = vectors.realAssertion;
+  assert.equal(assertion.challenge, toBase64Url(fromHex(assertion.actionHash)));
+  assert.equal(toHex(await sha256(utf8(assertion.clientDataJSON))), assertion.clientDataHash);
+
+  const mapped = await mapAssertion(
+    {
+      authenticatorDataHex: assertion.authenticatorData,
+      clientDataJSON: assertion.clientDataJSON,
+      signatureHex: assertion.signatureDer,
+    },
+    { challenge: assertion.challenge, origin: assertion.origin, rpId: assertion.rpId },
+  );
+  assert.equal(mapped.messageHex, assertion.messageHex);
+  assert.equal(mapped.rawSignatureHex, assertion.signature);
+  assert.equal(mapped.authenticatorData.userPresent, true);
+});
+
+test('the committed real raw proof signature is the mapped DER bytes', () => {
+  const raw = derToRawSignature(fromHex(vectors.realRawProof.signatureDer));
+  assert.equal(toHex(raw), vectors.realRawProof.signature);
+  assert.equal(vectors.realRawProof.actionHash, vectors.realAssertion.actionHash);
 });
 
 test('mapRegistration reproduces the vector key and credential id', async () => {

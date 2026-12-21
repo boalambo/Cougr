@@ -1,3 +1,4 @@
+use crate::error::CougrResult;
 use crate::simple_world::SimpleWorld;
 use soroban_sdk::{Env, Symbol};
 
@@ -50,5 +51,13 @@ pub trait SorobanGame {
     /// have been applied.
     fn save_world(env: &Env, world: &SimpleWorld) {
         world.save_to_instance(env, &Self::world_key(env));
+    }
+
+    /// Persist the game world only if its encoded size is at most `max_bytes`.
+    ///
+    /// Checked counterpart of [`save_world`](Self::save_world); see
+    /// [`SimpleWorld::try_save_to_instance`] for choosing the limit.
+    fn try_save_world(env: &Env, world: &SimpleWorld, max_bytes: u32) -> CougrResult<u32> {
+        world.try_save_to_instance(env, &Self::world_key(env), max_bytes)
     }
 }

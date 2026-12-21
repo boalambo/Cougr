@@ -1,100 +1,159 @@
 //! Session key authorization wrapper for Murdoku.
 //!
-//! Provides `authorize_session`, `revoke_session`, and an internal
-//! `require_player_auth` helper used by game entrypoints. Sessions are
-//! stored in instance storage under the key `(Symbol("SESSION"), puzzle_id, player)`.
+//! Provides `authorize_session`, `revoke_session`, and `require_session_auth`
+//! helpers used by game entrypoints. Sessions are stored in instance storage
+//! under the key `(Symbol("SESSION"), puzzle_id, player)`.
+//!
+//! Authorization is explicit:
+//! - The player path calls `player.require_auth()`.
+//! - The session path loads the stored session, checks that it is active,
+//!   unexpired, and within scope and operation budget, then calls
+//!   `session_key.require_auth_for_args(...)` on the session `Address`.
+//!   The arguments bind the authorization to the player, puzzle, action, and
+//!   move arguments so it cannot be reused for another move.
+//!
+//! Soroban aborts the invocation when `require_auth*` fails, so the contract
+//! never tries one path and falls back to the other.
 
+use cougr_core::auth::{SessionBuilder, SessionScope};
+use soroban_sdk::{contracttype, Address, Env, Symbol};
 #[cfg(not(feature = "zk"))]
-use soroban_sdk::Bytes;
-use soroban_sdk::{Address, BytesN, Env, Symbol};
+use soroban_sdk::{IntoVal, Val, Vec};
 
-#[cfg(not(feature = "zk"))]
-use cougr_core::auth::{authorize_with_fallback, ContractAccount, GameAction};
-use cougr_core::auth::{SessionBuilder, SessionKey as CougrSessionKey};
+/// Maximum session duration in seconds (24 hours).
+pub const MAX_SESSION_DURATION: u64 = 86_400;
 
-/// Maximum ledger offset for session expiry (~24 hours at 5s/ledger)
-const MAX_LEDGER_OFFSET: u32 = 17_280;
+/// Session record stored per `(puzzle_id, player)` in instance storage.
+#[contracttype]
+#[derive(Clone, Debug)]
+pub struct MurdokuSession {
+    /// Address controlled by the session holder. It must authorize each move.
+    pub session_key: Address,
+    /// Scope allowed by this session (actions, operation limit, expiry).
+    pub scope: SessionScope,
+    /// Number of moves already authorized by this session.
+    pub operations_used: u32,
+}
+
+fn session_storage_key(env: &Env, puzzle_id: u32, player: &Address) -> (Symbol, u32, Address) {
+    (Symbol::new(env, "SESSION"), puzzle_id, player.clone())
+}
 
 /// Authorize a session key scoped to `(player, puzzle_id)` for place/remove actions.
+///
+/// `session_key` must be an `Address` the session holder controls, and
+/// `expires_at` is a ledger timestamp in seconds.
 pub fn authorize_session(
     env: Env,
     player: Address,
     puzzle_id: u32,
-    session_key: BytesN<32>,
-    expires_at_ledger: u32,
+    session_key: Address,
+    expires_at: u64,
+    max_operations: u32,
 ) {
     // One-time root key authorization
     player.require_auth();
 
-    let now_seq = env.ledger().sequence();
-    assert!(expires_at_ledger > now_seq, "expiry must be in the future");
+    let now = env.ledger().timestamp();
+    assert!(expires_at > now, "expiry must be in the future");
     assert!(
-        expires_at_ledger <= now_seq + MAX_LEDGER_OFFSET,
+        expires_at <= now.saturating_add(MAX_SESSION_DURATION),
         "expiry exceeds 24 hour window"
     );
 
-    let expires_at = expires_at_ledger as u64;
-
     // Build a scoped session allowing only place_suspect and remove_suspect
-    let _scope = SessionBuilder::new(&env)
+    let scope = SessionBuilder::new(&env)
         .allow_action(Symbol::new(&env, "place_suspect"))
         .allow_action(Symbol::new(&env, "remove_suspect"))
-        .max_operations(200)
+        .max_operations(max_operations)
         .expires_at(expires_at)
         .build_scope();
 
-    // Construct a Cougr session key compatible with account/session helpers.
-    // Keep minimal tracking fields required by the Cougr types.
-    let session = CougrSessionKey {
-        key_id: session_key.clone(),
-        scope: _scope,
-        created_at: env.ledger().timestamp(),
-        operations_used: 0u32,
-        next_nonce: 0u64,
+    let session = MurdokuSession {
+        session_key,
+        scope,
+        operations_used: 0,
     };
 
     // Instance-scoped storage key: ("SESSION", puzzle_id, player)
-    let storage_key = (Symbol::new(&env, "SESSION"), puzzle_id, player.clone());
-    env.storage().instance().set(&storage_key, &session);
-}
-
-/// Internal helper used by game entrypoints.
-///
-/// Attempts session key authorization first; falls back to `player.require_auth()`.
-#[cfg(not(feature = "zk"))]
-pub fn require_player_auth(env: &Env, player: &Address, puzzle_id: u32, action: Symbol) {
-    // Try to load a session scoped to (player, puzzle_id)
-    let storage_key = (Symbol::new(env, "SESSION"), puzzle_id, player.clone());
-
-    // Note: `instance().get` returns `Option<T>` when T: ContractType
-    let maybe_session: Option<CougrSessionKey> = env.storage().instance().get(&storage_key);
-
-    // Build the GameAction for authorization checks
-    let action_obj = GameAction {
-        system_name: action,
-        data: Bytes::new(env),
-    };
-
-    let account = ContractAccount::new(player.clone());
-
-    if let Some(session) = maybe_session {
-        // Attempt session authorization; if it fails we fall back
-        let res = authorize_with_fallback(env, &account, &action_obj, Some(&session));
-        if res.is_ok() {
-            return;
-        }
-    }
-
-    // Fallback to root key authorization
-    player.require_auth();
+    env.storage()
+        .instance()
+        .set(&session_storage_key(&env, puzzle_id, &player), &session);
 }
 
 /// Revoke a session previously created with `authorize_session`.
 pub fn revoke_session(env: Env, player: Address, puzzle_id: u32) {
     player.require_auth();
-    let storage_key = (Symbol::new(&env, "SESSION"), puzzle_id, player);
+    let storage_key = session_storage_key(&env, puzzle_id, &player);
     // Idempotent: if nothing exists this is a no-op
     if env.storage().instance().has(&storage_key) {
         env.storage().instance().remove(&storage_key);
     }
+}
+
+/// Check whether the session scope allows `action`.
+///
+/// An empty allowed-actions list permits no actions.
+#[cfg(not(feature = "zk"))]
+fn is_action_allowed(scope: &SessionScope, action: &Symbol) -> bool {
+    if scope.allowed_actions.is_empty() {
+        return false;
+    }
+    for allowed in scope.allowed_actions.iter() {
+        if allowed == *action {
+            return true;
+        }
+    }
+    false
+}
+
+/// Authorize a move through the stored session for `(puzzle_id, player)`.
+///
+/// Requires the session key `Address` to authorize `(player, puzzle_id,
+/// action, move_args)` with `require_auth_for_args`. Refuses missing, revoked,
+/// expired, out-of-scope, or over-budget sessions. Increments and persists
+/// `operations_used` after successful authorization.
+#[cfg(not(feature = "zk"))]
+pub fn require_session_auth(
+    env: &Env,
+    player: &Address,
+    puzzle_id: u32,
+    action: Symbol,
+    move_args: &[u32],
+) {
+    let storage_key = session_storage_key(env, puzzle_id, player);
+    let mut session: MurdokuSession = env
+        .storage()
+        .instance()
+        .get(&storage_key)
+        .expect("session not found or revoked");
+
+    let now = env.ledger().timestamp();
+    assert!(now < session.scope.expires_at, "session expired");
+    assert!(
+        is_action_allowed(&session.scope, &action),
+        "action not allowed by session"
+    );
+    assert!(
+        session.operations_used < session.scope.max_operations,
+        "session operation limit reached"
+    );
+
+    let mut auth_args: Vec<Val> = Vec::new(env);
+    auth_args.push_back(player.into_val(env));
+    auth_args.push_back(puzzle_id.into_val(env));
+    auth_args.push_back(action.into_val(env));
+    for arg in move_args {
+        auth_args.push_back((*arg).into_val(env));
+    }
+    session.session_key.require_auth_for_args(auth_args);
+
+    session.operations_used = session.operations_used.saturating_add(1);
+    env.storage().instance().set(&storage_key, &session);
+}
+
+/// Authorize using the player's own address.
+#[cfg(not(feature = "zk"))]
+pub fn require_player_auth(_env: &Env, player: &Address) {
+    player.require_auth();
 }

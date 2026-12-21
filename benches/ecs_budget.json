@@ -1,0 +1,42 @@
+{
+  "add_component": {
+    "cpu": 30432,
+    "memory": 2248
+  },
+  "cached_query_cold": {
+    "cpu": 64522,
+    "memory": 2928
+  },
+  "cached_query_hit": {
+    "cpu": 120,
+    "memory": 0
+  },
+  "cached_query_refresh": {
+    "cpu": 68976,
+    "memory": 3320
+  },
+  "load": {
+    "cpu": 318127,
+    "memory": 210042
+  },
+  "query": {
+    "cpu": 64522,
+    "memory": 2928
+  },
+  "remove_component": {
+    "cpu": 46035,
+    "memory": 4008
+  },
+  "save": {
+    "cpu": 223723,
+    "memory": 199964
+  },
+  "scheduler_run": {
+    "cpu": 32913,
+    "memory": 2930
+  },
+  "spawn": {
+    "cpu": 0,
+    "memory": 0
+  }
+}

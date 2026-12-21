@@ -34,4 +34,9 @@ pub enum AccountError {
     SessionKeyIdCollision = 46,
     InvalidRecoveryConfig = 47,
     GuardianThresholdWouldBeViolated = 48,
+    WebAuthnInputTooLarge = 49,
+    InvalidWebAuthnData = 50,
+    WebAuthnChallengeMismatch = 51,
+    WebAuthnTypeMismatch = 52,
+    UserPresenceRequired = 53,
 }

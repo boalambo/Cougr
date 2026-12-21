@@ -3,6 +3,7 @@ mod resources;
 #[cfg(test)]
 mod tests;
 
+use crate::change_tracker::ChangeTracker;
 use crate::hooks::{HookRegistry, OnAddHook, OnRemoveHook};
 use crate::resource::{Resource, ResourceTrait};
 use crate::scheduler::{ScheduleError, ScheduleStage, SimpleScheduler, SystemConfig, SystemGroup};
@@ -369,6 +370,19 @@ impl GameApp {
         &self.scheduler
     }
 
+    /// Enable in-memory component change tracking for scheduled systems.
+    ///
+    /// Tracking is disabled by default.
+    pub fn enable_change_tracking(&mut self) -> &mut Self {
+        self.scheduler.enable_change_tracking();
+        self
+    }
+
+    /// Access changes recorded during the most recent or current tick.
+    pub fn change_tracker(&self) -> Option<&ChangeTracker> {
+        self.scheduler.change_tracker()
+    }
+
     pub fn hooks(&self) -> &HookRegistry {
         &self.hooks
     }
@@ -378,9 +392,20 @@ impl GameApp {
     }
 
     pub fn run_startup(&mut self, env: &Env) -> Result<(), ScheduleError> {
+        if self.startup_ran {
+            return Ok(());
+        }
+        self.scheduler.begin_tick();
+        self.run_startup_in_current_tick(env)
+    }
+
+    fn run_startup_in_current_tick(&mut self, env: &Env) -> Result<(), ScheduleError> {
         if !self.startup_ran {
-            self.scheduler
-                .run_stage(ScheduleStage::Startup, &mut self.world, env)?;
+            self.scheduler.run_stage_in_current_tick(
+                ScheduleStage::Startup,
+                &mut self.world,
+                env,
+            )?;
             self.startup_ran = true;
         }
         Ok(())
@@ -388,15 +413,19 @@ impl GameApp {
 
     /// Run one gameplay tick.
     pub fn run(&mut self, env: &Env) -> Result<(), ScheduleError> {
-        self.run_startup(env)?;
+        self.scheduler.begin_tick();
+        self.run_startup_in_current_tick(env)?;
         self.scheduler
-            .run_stage(ScheduleStage::PreUpdate, &mut self.world, env)?;
+            .run_stage_in_current_tick(ScheduleStage::PreUpdate, &mut self.world, env)?;
         self.scheduler
-            .run_stage(ScheduleStage::Update, &mut self.world, env)?;
+            .run_stage_in_current_tick(ScheduleStage::Update, &mut self.world, env)?;
+        self.scheduler.run_stage_in_current_tick(
+            ScheduleStage::PostUpdate,
+            &mut self.world,
+            env,
+        )?;
         self.scheduler
-            .run_stage(ScheduleStage::PostUpdate, &mut self.world, env)?;
-        self.scheduler
-            .run_stage(ScheduleStage::Cleanup, &mut self.world, env)?;
+            .run_stage_in_current_tick(ScheduleStage::Cleanup, &mut self.world, env)?;
         Ok(())
     }
 

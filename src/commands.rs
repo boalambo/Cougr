@@ -158,6 +158,64 @@ impl CommandQueue {
         spawned_ids
     }
 
+    pub(crate) fn apply_tracked(
+        self,
+        world: &mut SimpleWorld,
+        tracker: &mut crate::change_tracker::ChangeTracker,
+    ) -> Vec<EntityId> {
+        let mut spawned_ids = Vec::new();
+
+        for entry in self.commands {
+            match entry.kind {
+                CommandKind::Spawn => {
+                    let id = world.spawn_entity();
+                    spawned_ids.push(id);
+                }
+                CommandKind::Despawn => {
+                    if let Some(entity_id) = entry.entity_id {
+                        if let Some(types) = world.entity_components.get(entity_id) {
+                            for index in 0..types.len() {
+                                if let Some(component_type) = types.get(index) {
+                                    tracker.record_remove(entity_id, component_type);
+                                }
+                            }
+                        }
+                        world.despawn_entity(entity_id);
+                    }
+                }
+                CommandKind::AddComponent => {
+                    if let (Some(entity_id), Some(component_type), Some(data)) =
+                        (entry.entity_id, entry.component_type, entry.data)
+                    {
+                        let existed = world.has_component(entity_id, &component_type);
+                        world.add_component_with_storage(
+                            entity_id,
+                            component_type.clone(),
+                            data,
+                            entry.storage,
+                        );
+                        if existed {
+                            tracker.record_modify(entity_id, component_type);
+                        } else {
+                            tracker.record_add(entity_id, component_type);
+                        }
+                    }
+                }
+                CommandKind::RemoveComponent => {
+                    if let (Some(entity_id), Some(component_type)) =
+                        (entry.entity_id, entry.component_type)
+                    {
+                        if world.remove_component(entity_id, &component_type) {
+                            tracker.record_remove(entity_id, component_type);
+                        }
+                    }
+                }
+            }
+        }
+
+        spawned_ids
+    }
+
     /// Returns whether the queue is empty.
     pub fn is_empty(&self) -> bool {
         self.commands.is_empty()

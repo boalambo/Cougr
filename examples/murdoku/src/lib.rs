@@ -362,13 +362,20 @@ impl MurdokuContract {
         x: u32,
         y: u32,
         suspect_idx: u32,
+        via_session: bool,
     ) -> MoveResult {
-        crate::auth::require_player_auth(
-            &env,
-            &player,
-            puzzle_id,
-            Symbol::new(&env, "place_suspect"),
-        );
+        let action = Symbol::new(&env, "place_suspect");
+        if via_session {
+            crate::auth::require_session_auth(
+                &env,
+                &player,
+                puzzle_id,
+                action,
+                &[x, y, suspect_idx],
+            );
+        } else {
+            crate::auth::require_player_auth(&env, &player);
+        }
         let mut world = load_player_world(&env, puzzle_id, &player);
         let puzzle = Self::get_puzzle(env.clone(), puzzle_id);
         if x >= puzzle.grid_size || y >= puzzle.grid_size {
@@ -399,13 +406,20 @@ impl MurdokuContract {
         MoveResult::Ok
     }
 
-    pub fn remove_suspect(env: Env, player: Address, puzzle_id: u32, x: u32, y: u32) -> MoveResult {
-        crate::auth::require_player_auth(
-            &env,
-            &player,
-            puzzle_id,
-            Symbol::new(&env, "remove_suspect"),
-        );
+    pub fn remove_suspect(
+        env: Env,
+        player: Address,
+        puzzle_id: u32,
+        x: u32,
+        y: u32,
+        via_session: bool,
+    ) -> MoveResult {
+        let action = Symbol::new(&env, "remove_suspect");
+        if via_session {
+            crate::auth::require_session_auth(&env, &player, puzzle_id, action, &[x, y]);
+        } else {
+            crate::auth::require_player_auth(&env, &player);
+        }
         let _world = load_player_world(&env, puzzle_id, &player);
         let puzzle = Self::get_puzzle(env.clone(), puzzle_id);
         if x >= puzzle.grid_size || y >= puzzle.grid_size {
@@ -636,10 +650,18 @@ impl MurdokuContract {
         env: Env,
         player: Address,
         puzzle_id: u32,
-        session_key: soroban_sdk::BytesN<32>,
-        expires_at_ledger: u32,
+        session_key: Address,
+        expires_at: u64,
+        max_operations: u32,
     ) {
-        authorize_session(env, player, puzzle_id, session_key, expires_at_ledger)
+        authorize_session(
+            env,
+            player,
+            puzzle_id,
+            session_key,
+            expires_at,
+            max_operations,
+        )
     }
 
     pub fn revoke_session(env: Env, player: Address, puzzle_id: u32) {

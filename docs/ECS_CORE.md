@@ -139,3 +139,32 @@ match app.run(env) {
 Keep the `SystemError` codes and the `#[contracterror]` discriminants in
 one shared list so the mapping stays a short match, not a second table
 that can drift.
+
+## Change Tracking
+
+Change tracking is opt-in. Call `GameApp::enable_change_tracking()` or
+`SimpleScheduler::enable_change_tracking()` to expose the in-memory
+`ChangeTracker` through `SystemContext::change_tracker()`. It is not persisted
+with `SimpleWorld`.
+
+During a tracked schedule run, direct `SystemContext` mutation methods such as
+`add_component()`, `remove_component()`, and `despawn_entity()` record changes
+immediately. Mutations through `SystemContext::world_mut()` are detected by
+comparing the world before and after the system returns. `CommandQueue`
+mutations are recorded as they are applied. A later stage in the same full run
+can read changes from earlier stages, so a `PostUpdate` system can observe
+additions made in `Update`.
+
+The tick boundary is the start of a schedule run: the tracker clears its
+previous changes and advances its tick before systems run. `GameApp::run()` and
+`SimpleScheduler::run_all()` each provide one boundary across all stages.
+Calling `run_stage()` by itself starts a new tick for that stage, so separate
+stage calls do not share changes. The current tick's changes remain readable
+until the next boundary.
+
+Raw writes through `SystemContext::world_mut()` that are reverted before the
+system returns are not visible to its state comparison; use context mutation
+methods to track every operation. Raw `SimpleWorld` access outside the
+scheduler, such as setup via `GameApp::world_mut()`, is not tracked. Leave
+tracking disabled when the game does not need change detection; the default
+scheduler path does not allocate tracker state or perform tracking work.

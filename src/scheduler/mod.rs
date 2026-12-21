@@ -2,6 +2,7 @@ mod types;
 
 pub use types::{ScheduleError, ScheduleStage, SystemConfig};
 
+use crate::change_tracker::ChangeTracker;
 use crate::simple_world::SimpleWorld;
 use crate::system::{
     AppSystem, FallibleContextSystem, FallibleSystem, FallibleWorldSystem, SimpleSystem,
@@ -61,6 +62,7 @@ struct SimpleSystemEntry {
 /// ```
 pub struct SimpleScheduler {
     systems: Vec<SimpleSystemEntry>,
+    change_tracker: Option<ChangeTracker>,
 }
 
 /// Group of one or more runtime systems that can be registered together.
@@ -112,7 +114,24 @@ impl SimpleScheduler {
     pub fn new() -> Self {
         Self {
             systems: Vec::new(),
+            change_tracker: None,
         }
+    }
+
+    /// Enable in-memory component change tracking for scheduled systems.
+    ///
+    /// Tracking is disabled by default. When enabled, direct world changes and
+    /// applied commands are recorded for the current schedule tick.
+    pub fn enable_change_tracking(&mut self) -> &mut Self {
+        if self.change_tracker.is_none() {
+            self.change_tracker = Some(ChangeTracker::new());
+        }
+        self
+    }
+
+    /// Access changes recorded during the most recent or current tick.
+    pub fn change_tracker(&self) -> Option<&ChangeTracker> {
+        self.change_tracker.as_ref()
     }
 
     /// Add a world/env system to the `Update` stage.
@@ -353,8 +372,9 @@ impl SimpleScheduler {
 
     /// Validate and execute the full schedule.
     pub fn run_all(&mut self, world: &mut SimpleWorld, env: &Env) -> Result<(), ScheduleError> {
+        self.begin_tick();
         for stage in ScheduleStage::ordered() {
-            self.run_stage(stage, world, env)?;
+            self.run_stage_in_current_tick(stage, world, env)?;
         }
         Ok(())
     }
@@ -367,27 +387,82 @@ impl SimpleScheduler {
         env: &Env,
     ) -> Result<(), ScheduleError> {
         let plan = self.execution_plan_for_stage(stage)?;
-        for index in plan {
-            let mut commands = crate::commands::CommandQueue::new();
-            let entry = &mut self.systems[index];
-            let mut context = SystemContext::new(world, env, &mut commands);
-            match &mut entry.system {
-                SystemKind::Infallible(system) => {
-                    system.run(&mut context);
+        self.begin_tick();
+        self.execute_plan(plan, world, env)
+    }
+
+    pub(crate) fn run_stage_in_current_tick(
+        &mut self,
+        stage: ScheduleStage,
+        world: &mut SimpleWorld,
+        env: &Env,
+    ) -> Result<(), ScheduleError> {
+        let plan = self.execution_plan_for_stage(stage)?;
+        self.execute_plan(plan, world, env)
+    }
+
+    pub(crate) fn begin_tick(&mut self) {
+        if let Some(tracker) = &mut self.change_tracker {
+            tracker.clear();
+            tracker.advance_tick();
+        }
+    }
+
+    fn execute_plan(
+        &mut self,
+        plan: Vec<usize>,
+        world: &mut SimpleWorld,
+        env: &Env,
+    ) -> Result<(), ScheduleError> {
+        if let Some(tracker) = &mut self.change_tracker {
+            for index in plan {
+                let mut commands = crate::commands::CommandQueue::new();
+                let entry = &mut self.systems[index];
+                let system_error = {
+                    let mut context =
+                        SystemContext::with_change_tracker(world, env, &mut commands, tracker);
+                    let result = match &mut entry.system {
+                        SystemKind::Infallible(system) => {
+                            system.run(&mut context);
+                            None
+                        }
+                        SystemKind::Fallible(system) => system.run(&mut context).err(),
+                    };
+                    context.record_pending_world_changes();
+                    result
+                };
+                if let Some(error) = system_error {
+                    let error = error.named(&entry.name);
+                    return Err(ScheduleError::SystemFailed {
+                        system: error.system().to_string(),
+                        code: error.code(),
+                    });
                 }
-                SystemKind::Fallible(system) => {
-                    if let Err(error) = system.run(&mut context) {
-                        // Drop the queue unapplied: the failing system's
-                        // commands are discarded and the stage stops here.
-                        let error = error.named(&entry.name);
-                        return Err(ScheduleError::SystemFailed {
-                            system: error.system().to_string(),
-                            code: error.code(),
-                        });
+                commands.apply_tracked(world, tracker);
+            }
+        } else {
+            for index in plan {
+                let mut commands = crate::commands::CommandQueue::new();
+                let entry = &mut self.systems[index];
+                let mut context = SystemContext::new(world, env, &mut commands);
+                match &mut entry.system {
+                    SystemKind::Infallible(system) => {
+                        system.run(&mut context);
+                    }
+                    SystemKind::Fallible(system) => {
+                        if let Err(error) = system.run(&mut context) {
+                            // Drop the queue unapplied: the failing system's
+                            // commands are discarded and the stage stops here.
+                            let error = error.named(&entry.name);
+                            return Err(ScheduleError::SystemFailed {
+                                system: error.system().to_string(),
+                                code: error.code(),
+                            });
+                        }
                     }
                 }
+                commands.apply(world);
             }
-            commands.apply(world);
         }
         Ok(())
     }

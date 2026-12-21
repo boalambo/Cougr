@@ -97,6 +97,49 @@ Current base signer implementations:
 - secp256r1 passkey signer
   - verifies signatures against registered passkeys
 
+### Passkey proof formats
+
+`IntentProof` carries `kind`, `signature: BytesN<64>`, `authenticator_data: Bytes`,
+and `client_data_json: Bytes`. The signature is always raw P-256 `r || s`:
+bytes `0..32` are big-endian `r`, bytes `32..64` are big-endian `s`, and Soroban
+requires the low-S form. Non-WebAuthn proofs leave both byte fields empty.
+
+`IntentProofKind::Secp256r1` retains the legacy raw intent-hash proof. Its
+message is the 32-byte `action_hash`. `verify_secp256r1` hashes that message once
+with SHA-256 and verifies the signature over the digest.
+
+`IntentProofKind::WebAuthn` carries the fields a browser or phone authenticator
+returns. Verification runs these checks in order:
+
+1. `authenticator_data.len() <= 1024` and `client_data_json.len() <= 2048`;
+   otherwise `AccountError::WebAuthnInputTooLarge` (49).
+2. `authenticator_data.len() >= 37`; otherwise
+   `AccountError::InvalidWebAuthnData` (50). The layout is
+   `rpIdHash (32) | flags (1) | signCount (4, big-endian) | ...`.
+3. Bit 0 of byte 32 (the flags byte) is the user-presence flag and must be 1;
+   otherwise `AccountError::UserPresenceRequired` (53).
+4. `client_data_json` must be valid UTF-8 and a JSON object. A small parser reads
+   only the top-level string members `type` and `challenge`; nested values are
+   skipped. A missing, non-string, escaped, or duplicate `type`/`challenge`
+   returns `AccountError::InvalidWebAuthnData` (50).
+5. `type` must equal `webauthn.get`; otherwise
+   `AccountError::WebAuthnTypeMismatch` (52).
+6. `challenge` must equal the unpadded base64url encoding of the 32-byte
+   `action_hash` (43 characters, alphabet `A-Z a-z 0-9 - _`); otherwise
+   `AccountError::WebAuthnChallengeMismatch` (51).
+7. The signed message is the exact byte concatenation
+   `authenticator_data || SHA-256(client_data_json)` (at least 69 bytes).
+   `verify_secp256r1` hashes that message once with SHA-256 and verifies the
+   P-256 signature over the digest. A failed signature returns
+   `AccountError::InvalidSignature` (22) in test builds; on chain the host traps
+   and the transaction fails.
+
+Origin allowlists, `rpIdHash` comparison, and registration attestation
+verification are not part of this on-chain check. The client-side mapper in
+`packages/sdk-passkey` builds the same message and raw signature, and
+tests/passkey_vectors.rs verifies a committed real assertion end to end through
+`AccountKernel::authorize`.
+
 ## Policies
 
 The policy layer is intentionally reusable across account features.
