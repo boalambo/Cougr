@@ -336,9 +336,10 @@ mod tests {
     fn next_steps_with_relative_path_under_cwd() {
         let rel_target = Path::new("sub/my-game");
         let text = next_steps(rel_target, "my-game", true);
+        let expected = format!("  cd {}\n", Path::new("sub").join("my-game").display());
         assert!(
-            text.contains("  cd sub/my-game\n"),
-            "expected relative path 'cd sub/my-game', got:\n{text}"
+            text.contains(&expected),
+            "expected relative path '{expected}', got:\n{text}"
         );
     }
 
@@ -346,9 +347,13 @@ mod tests {
     fn next_steps_with_relative_path_containing_space() {
         let rel_target = Path::new("my games/my-game");
         let text = next_steps(rel_target, "my-game", true);
+        let expected = format!(
+            "  cd \"{}\"\n",
+            Path::new("my games").join("my-game").display()
+        );
         assert!(
-            text.contains("  cd \"my games/my-game\"\n"),
-            "expected quoted relative path 'cd \"my games/my-game\"', got:\n{text}"
+            text.contains(&expected),
+            "expected quoted relative path '{expected}', got:\n{text}"
         );
     }
 }

@@ -375,6 +375,82 @@ fn test_hash_state_root_differs_by_content() {
     assert_ne!(root_a, root_b);
 }
 
+fn state_root_of(env: &Env, blobs: &[&[u8]]) -> BytesN<32> {
+    use cougr_core::zk::experimental::hash_state_root;
+
+    let components: Vec<Bytes> = blobs.iter().map(|b| Bytes::from_slice(env, b)).collect();
+    hash_state_root(env, &components)
+}
+
+#[test]
+fn test_hash_state_root_commits_to_boundaries() {
+    let env = Env::default();
+    assert_ne!(
+        state_root_of(&env, &[b"ab", b"c"]),
+        state_root_of(&env, &[b"a", b"bc"])
+    );
+}
+
+#[test]
+fn test_hash_state_root_commits_to_trailing_empty_blob() {
+    let env = Env::default();
+    assert_ne!(
+        state_root_of(&env, &[b"a", b""]),
+        state_root_of(&env, &[b"a"])
+    );
+}
+
+#[test]
+fn test_hash_state_root_commits_to_count() {
+    let env = Env::default();
+    assert_ne!(state_root_of(&env, &[]), state_root_of(&env, &[b""]));
+}
+
+#[test]
+fn test_hash_state_root_commits_to_order() {
+    let env = Env::default();
+    assert_ne!(
+        state_root_of(&env, &[b"a", b"b"]),
+        state_root_of(&env, &[b"b", b"a"])
+    );
+}
+
+#[test]
+fn test_hash_state_root_same_input_same_root() {
+    let env = Env::default();
+    let blobs: &[&[u8]] = &[b"position", b"", b"health"];
+    assert_eq!(state_root_of(&env, blobs), state_root_of(&env, blobs));
+}
+
+#[test]
+fn test_hash_state_root_matches_documented_encoding() {
+    // Rebuilds the layout from the rustdoc as an off-chain prover would:
+    // 0x02 || count_be32 || for each blob: len_be32 || blob.
+    fn reference(env: &Env, blobs: &[&[u8]]) -> BytesN<32> {
+        let mut encoded: Vec<u8> = vec![0x02];
+        encoded.extend_from_slice(&(blobs.len() as u32).to_be_bytes());
+        for blob in blobs {
+            encoded.extend_from_slice(&(blob.len() as u32).to_be_bytes());
+            encoded.extend_from_slice(blob);
+        }
+        env.crypto()
+            .sha256(&Bytes::from_slice(env, &encoded))
+            .into()
+    }
+
+    let env = Env::default();
+    let cases: &[&[&[u8]]] = &[
+        &[],
+        &[b""],
+        &[b"a", b""],
+        &[b"ab", b"c"],
+        &[&[0u8; 300], b"x", &[0xffu8; 17]],
+    ];
+    for blobs in cases {
+        assert_eq!(state_root_of(&env, blobs), reference(&env, blobs));
+    }
+}
+
 #[test]
 fn test_bls12_381_aggregate_signatures_empty_fails() {
     use cougr_core::zk::experimental::bls12_381_aggregate_signatures;

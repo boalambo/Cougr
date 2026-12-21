@@ -52,6 +52,11 @@ app.run(&env).unwrap();
 
 extern crate alloc;
 
+// Test builds catch host panics from verification helpers so tests can assert
+// on structured `AccountError` values. Production builds stay `no_std`.
+#[cfg(any(test, feature = "testutils"))]
+extern crate std;
+
 // The `alloc` feature on soroban-sdk registers its own global allocator (a
 // bump-pointer allocator suited to Soroban's run-to-completion invocation
 // model). See soroban_sdk::alloc for details.

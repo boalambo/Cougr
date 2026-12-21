@@ -128,8 +128,9 @@ impl Secp256r1Storage {
 /// public key using `env.crypto().secp256r1_verify()`.
 ///
 /// **Note**: `secp256r1_verify` panics on invalid signatures in the Soroban
-/// runtime. This function catches the panic as an error in test environments,
-/// but in production the transaction will fail.
+/// runtime. In production that trap fails the transaction. In test builds this
+/// function catches the panic and returns `AccountError::InvalidSignature`, so
+/// callers can assert on a structured error.
 pub fn verify_secp256r1(
     env: &Env,
     public_key: &BytesN<65>,
@@ -137,9 +138,20 @@ pub fn verify_secp256r1(
     signature: &BytesN<64>,
 ) -> Result<(), AccountError> {
     let digest = env.crypto().sha256(message);
-    env.crypto()
-        .secp256r1_verify(public_key, &digest, signature);
-    Ok(())
+    #[cfg(any(test, feature = "testutils"))]
+    {
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            env.crypto()
+                .secp256r1_verify(public_key, &digest, signature);
+        }))
+        .map_err(|_| AccountError::InvalidSignature)
+    }
+    #[cfg(not(any(test, feature = "testutils")))]
+    {
+        env.crypto()
+            .secp256r1_verify(public_key, &digest, signature);
+        Ok(())
+    }
 }
 
 #[cfg(test)]

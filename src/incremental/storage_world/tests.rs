@@ -495,3 +495,227 @@ fn test_spawn_and_despawn_flush_write_bounded_entries() {
             .has(&(Symbol::new(&env, "cougr_idx"), 0u32)));
     });
 }
+
+fn bytes(env: &Env, value: u8) -> Bytes {
+    Bytes::from_array(env, &[value])
+}
+
+/// Persists entities 1..=4: 1 has pos and vel, 2 and 3 have pos, 4 has vel.
+fn seed_four_entities(env: &Env) {
+    let mut world = StorageWorld::load_metadata(env).unwrap();
+    for _ in 0..4 {
+        world.spawn_entity(env);
+    }
+    world.add_component(env, 1, symbol_short!("pos"), bytes(env, 10));
+    world.add_component(env, 1, symbol_short!("vel"), bytes(env, 11));
+    world.add_component(env, 2, symbol_short!("pos"), bytes(env, 20));
+    world.add_component(env, 3, symbol_short!("pos"), bytes(env, 30));
+    world.add_component(env, 4, symbol_short!("vel"), bytes(env, 40));
+    world.flush(env);
+}
+
+#[test]
+fn test_to_simple_world_answers_index_backed_queries() {
+    let env = Env::default();
+    let contract_id = env.register(TestContract, ());
+
+    env.as_contract(&contract_id, || seed_four_entities(&env));
+    env.as_contract(&contract_id, || {
+        let mut world = StorageWorld::load_metadata(&env).unwrap();
+        world.load_entities(&env, &[1, 2, 4]).unwrap();
+        let view = world.to_simple_world(&env);
+
+        let with_pos = view.get_entities_with_component(&symbol_short!("pos"), &env);
+        assert_eq!(with_pos.len(), 2);
+        assert!(with_pos.contains(1));
+        assert!(with_pos.contains(2));
+        // Entity 3 has pos in storage but was not loaded.
+        assert!(!with_pos.contains(3));
+
+        let with_vel = view.get_table_entities_with_component(&symbol_short!("vel"), &env);
+        assert_eq!(with_vel.len(), 2);
+        assert_eq!(view.component_count(&symbol_short!("vel")), 2);
+        assert_eq!(view.next_entity_id(), 5);
+        assert_eq!(view.version(), world.version());
+    });
+}
+
+#[test]
+fn test_apply_simple_world_persists_view_edits() {
+    let env = Env::default();
+    let contract_id = env.register(TestContract, ());
+
+    env.as_contract(&contract_id, || seed_four_entities(&env));
+
+    env.as_contract(&contract_id, || {
+        let mut world = StorageWorld::load_metadata(&env).unwrap();
+        world.load_entities(&env, &[1, 2, 3]).unwrap();
+        let mut view = world.to_simple_world(&env);
+
+        view.add_component(1, symbol_short!("pos"), bytes(&env, 99));
+        view.remove_component(1, &symbol_short!("vel"));
+        view.despawn_entity(2);
+        // Removing the only component drops the entity from the view, which
+        // write-back treats as a despawn.
+        view.remove_component(3, &symbol_short!("pos"));
+        let spawned = view.spawn_entity();
+        view.add_component(spawned, symbol_short!("pos"), bytes(&env, 50));
+
+        world.apply_simple_world(&env, &view).unwrap();
+
+        assert_eq!(
+            world.get_component(1, &symbol_short!("pos")),
+            Some(bytes(&env, 99))
+        );
+        assert!(!world.has_component(1, &symbol_short!("vel")));
+        assert_eq!(world.entity_count(), 3);
+        assert_eq!(world.next_entity_id(), 6);
+        world.flush(&env);
+    });
+
+    env.as_contract(&contract_id, || {
+        let mut world = StorageWorld::load_metadata(&env).unwrap();
+        assert_eq!(world.entity_count(), 3);
+        assert_eq!(world.next_entity_id(), 6);
+        let ids = world.entity_ids_page(&env, 0).unwrap();
+        assert_eq!(ids.len(), 3);
+        assert!(ids.contains(1) && ids.contains(4) && ids.contains(5));
+
+        world.load_entities(&env, &[1, 4, 5]).unwrap();
+        assert_eq!(
+            world.get_component(1, &symbol_short!("pos")),
+            Some(bytes(&env, 99))
+        );
+        assert!(!world.has_component(1, &symbol_short!("vel")));
+        // Entity 4 was not loaded into the view and stays as it was.
+        assert_eq!(
+            world.get_component(4, &symbol_short!("vel")),
+            Some(bytes(&env, 40))
+        );
+        assert_eq!(
+            world.get_component(5, &symbol_short!("pos")),
+            Some(bytes(&env, 50))
+        );
+
+        assert_eq!(world.load_entity(&env, 2), Err(CougrError::EntityNotFound));
+        assert_eq!(world.load_entity(&env, 3), Err(CougrError::EntityNotFound));
+    });
+}
+
+#[test]
+fn test_apply_simple_world_keeps_untouched_zero_component_entity() {
+    let env = Env::default();
+    let contract_id = env.register(TestContract, ());
+
+    env.as_contract(&contract_id, || {
+        let mut world = StorageWorld::load_metadata(&env).unwrap();
+        let empty = world.spawn_entity(&env);
+        world.flush(&env);
+
+        world.load_entity(&env, empty).unwrap();
+        let view = world.to_simple_world(&env);
+        world.apply_simple_world(&env, &view).unwrap();
+
+        assert_eq!(world.entity_count(), 1);
+        assert!(world.entity_ids_page(&env, 0).unwrap().contains(empty));
+    });
+}
+
+#[test]
+fn test_apply_simple_world_skips_unspawned_component_free_ids() {
+    let env = Env::default();
+    let contract_id = env.register(TestContract, ());
+
+    env.as_contract(&contract_id, || {
+        let mut world = StorageWorld::load_metadata(&env).unwrap();
+        let mut view = world.to_simple_world(&env);
+        let skipped = view.spawn_entity();
+        let kept = view.spawn_entity();
+        view.add_component(kept, symbol_short!("pos"), bytes(&env, 1));
+
+        world.apply_simple_world(&env, &view).unwrap();
+
+        assert_eq!(world.next_entity_id(), 3);
+        assert_eq!(world.entity_count(), 1);
+        assert!(!world.entity_ids_page(&env, 0).unwrap().contains(skipped));
+        assert!(world.has_component(kept, &symbol_short!("pos")));
+    });
+}
+
+#[test]
+fn test_apply_simple_world_rejects_stale_view() {
+    let env = Env::default();
+    let contract_id = env.register(TestContract, ());
+
+    env.as_contract(&contract_id, || seed_four_entities(&env));
+    env.as_contract(&contract_id, || {
+        let mut world = StorageWorld::load_metadata(&env).unwrap();
+        world.load_entities(&env, &[1, 2]).unwrap();
+
+        // No view built yet.
+        let unbuilt = SimpleWorld::new(&env);
+        assert_eq!(
+            world.apply_simple_world(&env, &unbuilt),
+            Err(CougrError::StaleWorldView)
+        );
+
+        // The world changed after the view was built.
+        let mut view = world.to_simple_world(&env);
+        view.despawn_entity(1);
+        world.add_component(&env, 2, symbol_short!("vel"), bytes(&env, 1));
+        assert_eq!(
+            world.apply_simple_world(&env, &view),
+            Err(CougrError::StaleWorldView)
+        );
+        assert_eq!(world.entity_count(), 4);
+
+        // A view can be written back only once.
+        let fresh = world.to_simple_world(&env);
+        world.apply_simple_world(&env, &fresh).unwrap();
+        assert_eq!(
+            world.apply_simple_world(&env, &fresh),
+            Err(CougrError::StaleWorldView)
+        );
+    });
+}
+
+#[test]
+fn test_apply_simple_world_rejects_foreign_view() {
+    let env = Env::default();
+    let contract_id = env.register(TestContract, ());
+
+    env.as_contract(&contract_id, || seed_four_entities(&env));
+    env.as_contract(&contract_id, || {
+        let mut world = StorageWorld::load_metadata(&env).unwrap();
+        world.load_entities(&env, &[1, 2]).unwrap();
+        let _view = world.to_simple_world(&env);
+
+        // A fresh world sits below the baseline next_entity_id; accepting it
+        // would despawn every loaded entity.
+        let fresh = SimpleWorld::new(&env);
+        assert_eq!(
+            world.apply_simple_world(&env, &fresh),
+            Err(CougrError::StaleWorldView)
+        );
+
+        // A world that reaches the baseline but holds entity 3, which exists
+        // in storage and was not loaded.
+        let mut unrelated = SimpleWorld::new(&env);
+        for _ in 0..5 {
+            unrelated.spawn_entity();
+        }
+        unrelated.add_component(1, symbol_short!("pos"), bytes(&env, 1));
+        unrelated.add_component(2, symbol_short!("pos"), bytes(&env, 1));
+        unrelated.add_component(3, symbol_short!("pos"), bytes(&env, 1));
+        assert_eq!(
+            world.apply_simple_world(&env, &unrelated),
+            Err(CougrError::StaleWorldView)
+        );
+
+        assert_eq!(world.entity_count(), 4);
+        assert_eq!(
+            world.get_component(1, &symbol_short!("pos")),
+            Some(bytes(&env, 10))
+        );
+    });
+}

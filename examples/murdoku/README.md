@@ -11,7 +11,7 @@ Murdoku is an on-chain logic puzzle that combines Sudoku-style Latin square cons
 
 This example showcases the canonical reference architecture for a full-stack game within the Cougr ecosystem:
 * **Entity Component System (ECS)**: Separation of game state, input validation, puzzle constraint checks, and win conditions using the Cougr ECS engine.
-* **Social Authentication & Session Keys**: Account abstraction utilizing Pollar for embedded wallet logins and scoped session key creation (`SessionBuilder`) to support non-intrusive gameplay transactions.
+* **Social Authentication & Session Keys**: Account abstraction utilizing Pollar for embedded wallet logins and scoped session key creation (`SessionBuilder`) to support non-intrusive gameplay transactions. Each move authorization is explicit: the player signs directly, or the session key `Address` authorizes the exact call with `require_auth_for_args`.
 * **ZK Privacy Layer**: The solution is never stored in plaintext on-chain. Instead, puzzle creators submit a cryptographic commitment (Poseidon2 hash of the solution + salt) and a Groth16 verifier key. Players prove they know a valid solution by submitting a Groth16 zero-knowledge proof, without revealing the solution itself.
 
 The contract supports two build modes controlled by the `zk` Cargo feature:
@@ -41,7 +41,7 @@ Browser (Vite + React)
   Stellar Testnet (Soroban RPC)
 ```
 
-The React frontend embeds the Pollar SDK for OAuth/social logins. Pollar creates a temporary keypair representing a session key. The frontend uses the session key to sign game moves (e.g., `place_suspect`). The Soroban contract verifies that the session key is valid and authorized to act on behalf of the player using the `authorize_with_fallback` module.
+The React frontend embeds the Pollar SDK for OAuth/social logins. Pollar creates a temporary keypair representing a session key. The frontend uses the session key to sign game moves (e.g., `place_suspect`). The Soroban contract stores the session key as an `Address` and calls `require_auth_for_args` on that address, so the caller must prove possession of the session key for the exact move. See [Session Keys](#session-keys) below.
 
 ---
 
@@ -57,6 +57,12 @@ Below is the entrypoint surface defined in the `#[contractimpl]` block of the Mu
 | `list_puzzles` | `env: Env`, `offset: u32`, `limit: u32` | `Vec<PuzzleSummary>` | Returns a paginated list of summaries of all registered puzzles. |
 | `get_puzzle` | `env: Env`, `puzzle_id: u32` | `Puzzle` | Retrieves puzzle details. In ZK mode, returns the solution commitment (not the plaintext solution). |
 | `deactivate_puzzle` | `env: Env`, `caller: Address`, `puzzle_id: u32` | `()` | Deactivates a puzzle. Only the creator can deactivate. |
+| `start_game` | `env: Env`, `player: Address`, `puzzle_id: u32` | `()` | Starts a game for the player and initializes the ECS world state. Requires `player.require_auth()`. |
+| `get_player_state` | `env: Env`, `player: Address`, `puzzle_id: u32` | `PlayerState` | Returns the player's current grid, solved flag, and move count. |
+| `place_suspect` (v1) | `env: Env`, `player: Address`, `puzzle_id: u32`, `x: u32`, `y: u32`, `suspect_idx: u32`, `via_session: bool` | `MoveResult` | Places a suspect on the grid. `via_session` selects the session path (`true`) or the player path (`false`). |
+| `remove_suspect` (v1) | `env: Env`, `player: Address`, `puzzle_id: u32`, `x: u32`, `y: u32`, `via_session: bool` | `MoveResult` | Removes a suspect from the grid. `via_session` selects the session path (`true`) or the player path (`false`). |
+| `authorize_session` | `env: Env`, `player: Address`, `puzzle_id: u32`, `session_key: Address`, `expires_at: u64`, `max_operations: u32` | `()` | Stores a scoped session for `(puzzle_id, player)` in instance storage. Requires `player.require_auth()`. `expires_at` is a ledger timestamp in seconds. |
+| `revoke_session` | `env: Env`, `player: Address`, `puzzle_id: u32` | `()` | Removes the stored session for `(puzzle_id, player)`. Requires `player.require_auth()`. |
 | `submit_proof` (ZK) | `env: Env`, `player: Address`, `puzzle_id: u32`, `proof: Bytes`, `public_inputs: Vec<BytesN<32>>` | `()` | Submits a Groth16 proof of a valid solution. Marks the puzzle as solved for the player on success. |
 | `is_solved` (ZK) | `env: Env`, `puzzle_id: u32`, `player: Address` | `bool` | Returns `true` if the player has submitted a valid proof for the puzzle. |
 
@@ -69,8 +75,8 @@ Murdoku uses Soroban's state storage model (Instance, Persistent, and Temporary)
 | Storage Type | Data Kept | Lifetime | Rationale |
 |---|---|---|---|---|
 | **Persistent** | Registered Puzzle catalog (by ID), Creator profiles, Passkey credentials, Verifier keys (ZK), Solver state (ZK) | Indefinite | Puzzle templates and user credentials must persist forever across sessions and are read-heavy. |
-| **Instance** | Active Player Game session, ECS World state (`SimpleWorld`), Admin configs | Extended (Renewed on play) | The active board state must persist during active play but can be garbage-collected or archived if the player abandons the game. |
-| **Temporary** | Active Session Key tokens, cryptographic challenges | Short-term (Expires in blocks) | Session authorization keys only need to last for the duration of the play session and should expire automatically to free state space. |
+| **Instance** | Session records per `(puzzle_id, player)` (`MurdokuSession`), ECS World state (`SimpleWorld`), Admin configs | Extended (Renewed on play) | Sessions are bounded by `(puzzle_id, player)` and must stay available while the player is active. |
+| **Temporary** | Cryptographic challenges | Short-term (Expires in blocks) | Temporary values that only need a short lifetime. Session expiry is enforced by ledger timestamp on the stored session, not by storage type. |
 
 In ZK mode, the following additional storage keys are used:
 
@@ -88,7 +94,7 @@ In ZK mode, the following additional storage keys are used:
 1. **Connect Wallet**: The player logs into the frontend via Pollar using an email or social login. Pollar provisions a Stellar account and prepares a local session key.
 2. **Browse Catalog**: The frontend calls `list_puzzles` to fetch and render the list of available murder mystery puzzles.
 3. **Open Puzzle**: The player selects a puzzle. The frontend calls `get_puzzle` to retrieve the clues and grid dimensions, then calls `start_game` to initialize the ECS world state for this puzzle.
-4. **Place Suspects**: The player drags and drops suspects (e.g., characters, weapons) onto grid cells. Each placement calls `place_suspect`. This transaction is signed by the local session key and bypasses manual wallet confirmations.
+4. **Place Suspects**: The player drags and drops suspects (e.g., characters, weapons) onto grid cells. Each placement calls `place_suspect(..., via_session: true)` when a session is active, or `via_session: false` to sign with the player's own wallet. The session path is authorized by the session key's `Address`, so no manual wallet confirmation is needed for each move.
 5. **On-chain Validation**: The contract executes the validation system:
    - Verifies the cell is editable.
    - Enforces Latin square constraints (no duplicate suspects in the same row or column).
@@ -121,8 +127,58 @@ Murdoku is built on the core APIs of the Cougr framework.
 | `SimpleWorld` | Stores the active ECS state including entity components (e.g. Board, MoveCount). | `src/lib.rs`, `src/systems.rs` |
 | `impl_component!` | Macros defining serialized game components like `BoardComponent` and `GameStatusComponent`. | `src/components.rs` |
 | `auth::SessionBuilder` | Builds scoped session keys containing specific permissions (e.g., only allowing `place_suspect`). | `src/auth.rs` |
-| `auth::authorize_with_fallback` | Authorizes transactions using either the active session key or the player's direct signature. | `src/auth.rs` |
+| `Address::require_auth` / `Address::require_auth_for_args` | Explicitly authorizes the player path or the session key `Address` path, with the session call arguments bound into the authorization. | `src/auth.rs`, `src/lib.rs` |
 | `ops::Ownable` | Restricts contract initialization and admin parameters to the contract owner. | `src/lib.rs` |
+
+---
+
+## Session Keys
+
+Murdoku supports scoped session keys so a player can make moves without a wallet prompt on every move. Authorization is explicit and possession-based: the session key is stored as an `Address` the session holder controls, and every session-authorized move must be authorized by that `Address`.
+
+### Setup and Revocation
+
+1. The player calls `authorize_session(player, puzzle_id, session_key, expires_at, max_operations)` and authorizes it with `player.require_auth()`.
+2. The contract checks that `expires_at` is in the future and no more than 24 hours (`86_400` seconds) away, measured against `env.ledger().timestamp()`.
+3. The contract stores a `MurdokuSession` in instance storage under `(Symbol("SESSION"), puzzle_id, player)`. The session allows `place_suspect` and `remove_suspect`, up to `max_operations` moves, until `expires_at`.
+4. `revoke_session(player, puzzle_id)` requires the player's authorization and removes the session. The session path is then rejected, while the player path still works.
+
+### Authorizing a Move
+
+`place_suspect` and `remove_suspect` take a `via_session: bool` argument so the path is explicit. Soroban's `require_auth` aborts the invocation on failure, so the contract never tries one path and falls back to the other.
+
+- **Player path (`via_session = false`)**: calls `player.require_auth()`, as before.
+- **Session path (`via_session = true`)**:
+  1. Loads the stored session for `(puzzle_id, player)` and refuses if it is missing or revoked.
+  2. Refuses if the session is expired (`env.ledger().timestamp() >= expires_at`).
+  3. Refuses if the requested action is not in the session scope. An empty allowed-actions list permits no actions; it is not treated as "allow all".
+  4. Refuses if `operations_used >= max_operations`.
+  5. Calls `require_auth_for_args` on the session key `Address` with `(player, puzzle_id, action, move arguments)` bound into the authorization. For `place_suspect` the move arguments are `(x, y, suspect_idx)`; for `remove_suspect` they are `(x, y)`.
+  6. Increments and persists `operations_used` in instance storage for the session.
+
+### Interface Change
+
+This is a breaking change from the earlier draft interface:
+
+- `session_key` changed from `BytesN<32>` to `Address`. The session holder must control the corresponding `Address` and authorize calls with it.
+- `expires_at_ledger: u32` was renamed to `expires_at: u64` and now uses ledger timestamp seconds, not ledger sequence numbers. Any old ledger-sequence value (for example `5_000`) is now treated as an expired timestamp and rejected.
+- `authorize_session` takes `max_operations: u32` so the operation budget is part of the session scope.
+- `place_suspect` and `remove_suspect` take `via_session: bool`.
+
+### Argument Binding and Replay Notes
+
+- Soroban consumes each authorization entry once per transaction, so a signed session authorization cannot be replayed in another transaction.
+- Binding `(player, puzzle_id, action, move arguments)` into `require_auth_for_args` prevents reusing one session authorization for a different move, puzzle, player, or action inside the same invocation.
+- A session key is public once used. Possession, not secrecy, authorizes the call: only someone who can authorize for the session key's `Address` can use the session.
+- `authorize_with_fallback` is no longer used for move authorization because it checks session metadata only and never proves possession of the session key.
+
+### Expiry Behavior
+
+Session expiry is checked end to end with ledger timestamps in seconds:
+
+- `authorize_session` requires `expires_at > env.ledger().timestamp()`.
+- `authorize_session` requires `expires_at <= env.ledger().timestamp() + 86_400`.
+- The session path refuses moves when `env.ledger().timestamp() >= expires_at`.
 
 ---
 

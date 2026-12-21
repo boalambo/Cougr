@@ -144,6 +144,7 @@ run . "PR sanity: no merge conflict markers" bash -c '
 if touched '^(src|internal|tests|benches|cli)/|^Cargo\.(toml|lock)$|^\.github/workflows/core\.yml$'; then
   run . "core: clippy" cargo clippy --all-targets --all-features -- -D warnings
   run . "core: tests" cargo test --workspace --features testutils
+  run . "core: ECS host budgets" bash -o pipefail -c 'cargo test --locked --bench ecs_bench -- --budget | python3 benches/check_budget.py'
   run . "core: build" cargo build
   run . "core: hygiene check (cougr-cli)" cargo run -q -p cougr-cli -- check --path .
 

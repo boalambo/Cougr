@@ -54,10 +54,34 @@ These modules are meant to be composed into application contracts and account fl
 
 ### `DelayedExecutionPolicy`
 
-- storage-backed delayed operation queue
-- deterministic operation IDs
-- readiness and expiry checks
-- cancellation and execution events
+`DelayedExecutionPolicy::new(id)` allows 32 pending operations. Use
+`with_max_pending(id, limit)` consistently for the same ID. A limit of zero
+disables scheduling. Authenticate the caller before scheduling, cancelling or
+executing an operation.
+
+An operation is ready from `not_before` through `expires_at`, inclusive.
+`pending_operations` hides expired entries. When the queue is full, scheduling
+reclaims only the slots needed. Choose a cap that allows a full scan within
+the contract's transaction budget. If the operation cannot fit or would require
+more than 64 removals, `QueueFull` leaves storage unchanged.
+
+For larger queues or after lowering the cap, call `prune_expired(env, limit)`
+in batches. Each call checks at most `limit` entries, capped at 64, and returns
+the number removed. A pass moves from newer IDs toward older ones, so a call
+can return zero even when an older entry has expired.
+
+Use `execute_ready_payload(env, operation_id, Some(&action))` to check the
+action and apply the returned payload in the same invocation. An
+`OperationActionMismatch` leaves the operation pending. Pass `None` to accept
+any action, or use `execute_ready` for just the event. Both paths clear the
+stored payload and retain the executed flag. Repeating execution or cancelling
+then returns `OperationAlreadyExecuted`.
+
+Delay and expiry use seconds. Storage TTL uses ledgers. Scheduling budgets
+one ledger per second of delay and execution time plus 1,024 ledgers, up to
+the network maximum. Shared queue metadata is extended to that maximum on
+write. For windows beyond the available ledger lifetime, arrange additional
+TTL extensions before archival.
 
 ## Storage and Namespacing
 

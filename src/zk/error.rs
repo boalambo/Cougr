@@ -45,4 +45,6 @@ pub enum ZKError {
     InvalidProofComposition = 28,
     /// A Merkle proof's path does not lead to the leaf index it claims.
     LeafIndexMismatch = 29,
+    /// A sparse Merkle tree slot already holds a different key.
+    KeyCollision = 30,
 }

@@ -7,8 +7,11 @@
 //! obtain the `(initial_root, final_root, action_count)` tuple expected by the
 //! circuit's public inputs.
 //!
-//! [`hash_state_root`] combines component byte blobs into a single SHA-256
-//! digest. No `hazmat-crypto` feature is required.
+//! [`hash_state_root`] commits to an ordered sequence of component byte blobs
+//! with a single SHA-256 digest. The encoding is length-prefixed, so the root
+//! binds the number of blobs, their order, and the boundary between each one;
+//! an off-chain prover can reproduce it from the layout documented on the
+//! function. No `hazmat-crypto` feature is required.
 //!
 //! ## Example
 //! ```no_run
@@ -28,16 +31,42 @@
 
 use soroban_sdk::{Bytes, BytesN, Env};
 
-/// Hash a sequence of component byte blobs into a single 32-byte state root.
+/// Domain byte for state roots. Merkle helpers use `0x00` for leaves and
+/// `0x01` for internal nodes, so a state root can never be mistaken for one.
+const STATE_ROOT_DOMAIN: u8 = 0x02;
+
+/// Hash an ordered sequence of component byte blobs into a 32-byte state root.
 ///
-/// All component bytes are concatenated in order and then SHA-256 hashed.
-/// The result is deterministic and stable across contract invocations.
+/// The root is `SHA-256` of this byte string:
+///
+/// ```text
+/// 0x02                       domain byte, 1 byte
+/// count                      number of blobs, u32 big-endian, 4 bytes
+/// for each blob, in order:
+///     len                    blob length in bytes, u32 big-endian, 4 bytes
+///     blob                   the blob's bytes
+/// ```
+///
+/// Every blob carries its own length and the count comes first, so distinct
+/// sequences always produce distinct encodings: `[ab, c]` and `[a, bc]` differ,
+/// as do `[a]` and `[a, ""]`, `[]` and `[""]`, and `[a, b]` and `[b, a]`.
+/// The empty sequence hashes `0x02 00 00 00 00`.
+///
+/// Roots computed by releases before this encoding (plain concatenation) do
+/// not match roots computed here.
 pub fn hash_state_root(env: &Env, components: &[Bytes]) -> BytesN<32> {
-    let mut combined = Bytes::new(env);
-    for c in components {
-        combined.append(c);
+    // usize is 32 bits on the wasm32 contract target, so this can only fail
+    // on a native host holding more than u32::MAX blobs, which is unreachable.
+    let count = u32::try_from(components.len()).expect("component count exceeds u32");
+
+    let mut encoded = Bytes::new(env);
+    encoded.push_back(STATE_ROOT_DOMAIN);
+    encoded.extend_from_array(&count.to_be_bytes());
+    for blob in components {
+        encoded.extend_from_array(&blob.len().to_be_bytes());
+        encoded.append(blob);
     }
-    env.crypto().sha256(&combined).into()
+    env.crypto().sha256(&encoded).into()
 }
 
 /// Tracks the inputs needed to generate a `TurnSequenceCircuit` proof off-chain.

@@ -258,6 +258,29 @@ fn test_fog_of_war_sparse_root_updates() {
 }
 
 #[test]
+fn test_fog_root_distinguishes_explored_cells() {
+    let (env, client, player) = setup();
+    env.mock_all_auths();
+    let map = build_test_map(&env);
+    let root = map.tree.root_bytes(&env);
+    client.init_game(&player, &root, &MAP_W, &MAP_H, &2u32);
+
+    let (x, y) = (1u32, 0u32);
+    let value = value_at(&map, x, y);
+    let proof = proof_for(&env, &map, x, y);
+    client.explore(&player, &x, &y, &value, &proof);
+    let after_one = client.get_state().fog_root;
+
+    let (x, y) = (2u32, 0u32);
+    let value = value_at(&map, x, y);
+    let proof = proof_for(&env, &map, x, y);
+    client.explore(&player, &x, &y, &value, &proof);
+    let after_two = client.get_state().fog_root;
+
+    assert_ne!(after_one, after_two);
+}
+
+#[test]
 #[should_panic]
 fn test_non_adjacent_move_rejected() {
     let (env, client, player) = setup();

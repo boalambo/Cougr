@@ -128,6 +128,43 @@ impl ChangeTracker {
     pub fn change_count(&self) -> usize {
         self.added.len() + self.removed.len() + self.modified.len()
     }
+
+    pub(crate) fn record_world_changes(&mut self, before: &SimpleWorld, after: &SimpleWorld) {
+        let entity_limit = before.next_entity_id.max(after.next_entity_id);
+        for entity_id in 1..entity_limit {
+            let before_types = before.entity_components.get(entity_id);
+            let after_types = after.entity_components.get(entity_id);
+
+            if let Some(types) = &before_types {
+                for index in 0..types.len() {
+                    if let Some(component_type) = types.get(index) {
+                        match (
+                            before.get_component(entity_id, &component_type),
+                            after.get_component(entity_id, &component_type),
+                        ) {
+                            (Some(_), None) => self.record_remove(entity_id, component_type),
+                            (Some(previous), Some(current)) if previous != current => {
+                                self.record_modify(entity_id, component_type);
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+            }
+
+            if let Some(types) = after_types {
+                for index in 0..types.len() {
+                    if let Some(component_type) = types.get(index) {
+                        if !before.has_component(entity_id, &component_type)
+                            && after.has_component(entity_id, &component_type)
+                        {
+                            self.record_add(entity_id, component_type);
+                        }
+                    }
+                }
+            }
+        }
+    }
 }
 
 impl Default for ChangeTracker {

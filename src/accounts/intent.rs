@@ -28,6 +28,7 @@ pub struct SignerRef {
 pub enum IntentProofKind {
     None = 0,
     Secp256r1 = 1,
+    WebAuthn = 2,
 }
 
 /// Signature bytes for a signed intent.
@@ -36,6 +37,8 @@ pub enum IntentProofKind {
 pub struct IntentProof {
     pub kind: IntentProofKind,
     pub signature: BytesN<64>,
+    pub authenticator_data: Bytes,
+    pub client_data_json: Bytes,
 }
 
 /// Canonical signed intent schema for account authorization.
@@ -102,13 +105,30 @@ impl IntentProof {
         Self {
             kind: IntentProofKind::None,
             signature: BytesN::from_array(env, &[0u8; 64]),
+            authenticator_data: Bytes::new(env),
+            client_data_json: Bytes::new(env),
         }
     }
 
-    pub fn secp256r1(signature: BytesN<64>) -> Self {
+    pub fn secp256r1(env: &Env, signature: BytesN<64>) -> Self {
         Self {
             kind: IntentProofKind::Secp256r1,
             signature,
+            authenticator_data: Bytes::new(env),
+            client_data_json: Bytes::new(env),
+        }
+    }
+
+    pub fn webauthn(
+        signature: BytesN<64>,
+        authenticator_data: Bytes,
+        client_data_json: Bytes,
+    ) -> Self {
+        Self {
+            kind: IntentProofKind::WebAuthn,
+            signature,
+            authenticator_data,
+            client_data_json,
         }
     }
 }
@@ -198,7 +218,7 @@ impl SignedIntent {
             nonce,
             expires_at,
             action_hash,
-            proof: IntentProof::secp256r1(signature),
+            proof: IntentProof::secp256r1(env, signature),
         }
     }
 

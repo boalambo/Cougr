@@ -61,6 +61,10 @@ jobs:
       - name: Run tests
         run: cargo test --workspace --features testutils --exclude cougr-cli
 
+      - name: Check ECS host budgets
+        shell: bash
+        run: cargo test --locked --bench ecs_bench -- --budget | python3 benches/check_budget.py
+
       - name: Run hygiene check (cli)
         run: cargo run -p cougr-cli -- check --path .
 

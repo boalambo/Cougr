@@ -4,7 +4,9 @@ mod tests;
 
 use crate::component::{ComponentStorage, ComponentTrait};
 use crate::ecs_events::ObservableComponentTrait;
+use crate::error::{CougrError, CougrResult};
 use crate::rich_component::{rich_component_key, RichComponentTrait};
+use soroban_sdk::xdr::ToXdr;
 use soroban_sdk::{contracttype, Bytes, Env, IntoVal, Map, Symbol, TryFromVal, Val, Vec};
 
 /// Simple entity ID type for Soroban-optimized ECS.
@@ -472,6 +474,74 @@ impl SimpleWorld {
         env.storage().instance().set(key, self);
     }
 
+    /// Size in bytes of this world's XDR encoding, the form instance storage
+    /// writes to the ledger.
+    ///
+    /// Serializing the whole world costs CPU proportional to its size, so call
+    /// this in tests or behind an explicit check, not on every entrypoint.
+    /// Instance storage is a single ledger entry shared with every other
+    /// instance key, so the entry the network measures is larger than this.
+    ///
+    /// # Example
+    /// ```
+    /// use cougr_core::simple_world::SimpleWorld;
+    /// use soroban_sdk::{symbol_short, Bytes, Env};
+    ///
+    /// let env = Env::default();
+    /// let mut world = SimpleWorld::new(&env);
+    /// let empty = world.encoded_size();
+    /// let id = world.spawn_entity();
+    /// world.add_component(id, symbol_short!("position"), Bytes::from_array(&env, &[0; 8]));
+    /// assert!(world.encoded_size() > empty);
+    /// ```
+    pub fn encoded_size(&self) -> u32 {
+        let env = self.env();
+        let val: Val = self.into_val(env);
+        encoded_len(env, val)
+    }
+
+    /// Persist this world to instance storage only if its encoded size is at
+    /// most `max_bytes`, returning the encoded size on success.
+    ///
+    /// Returns [`CougrError::WorldTooLarge`] and writes nothing when the world
+    /// is larger, so the contract can reject the action with a clear error
+    /// instead of failing at the end of the transaction with a host error.
+    ///
+    /// Choose `max_bytes` from the network's current
+    /// `contract_data_entry_size_bytes` setting (`stellar network settings`),
+    /// minus headroom for the other keys sharing instance storage. See
+    /// `docs/PERFORMANCE.md` (Instance Storage Size) for measurements.
+    ///
+    /// # Example
+    /// ```no_run
+    /// use cougr_core::simple_world::SimpleWorld;
+    /// use cougr_core::CougrError;
+    /// use soroban_sdk::{symbol_short, Env};
+    ///
+    /// let env = Env::default();
+    /// let world = SimpleWorld::new(&env);
+    /// match world.try_save_to_instance(&env, &symbol_short!("WORLD"), 48 * 1024) {
+    ///     Ok(_bytes) => {}
+    ///     Err(CougrError::WorldTooLarge) => { /* reject the action */ }
+    ///     Err(_) => unreachable!(),
+    /// }
+    /// ```
+    pub fn try_save_to_instance(
+        &self,
+        env: &Env,
+        key: &Symbol,
+        max_bytes: u32,
+    ) -> CougrResult<u32> {
+        // Convert once and store the same value that was measured.
+        let val: Val = self.into_val(env);
+        let size = encoded_len(env, val);
+        if size > max_bytes {
+            return Err(CougrError::WorldTooLarge);
+        }
+        env.storage().instance().set(key, &val);
+        Ok(size)
+    }
+
     /// Store a rich component and emit a
     /// [`RichComponentChangedEvent`](crate::ecs_events::RichComponentChangedEvent).
     ///
@@ -502,4 +572,8 @@ impl SimpleWorld {
             .publish(env);
         }
     }
+}
+
+fn encoded_len(env: &Env, val: Val) -> u32 {
+    val.to_xdr(env).len()
 }
