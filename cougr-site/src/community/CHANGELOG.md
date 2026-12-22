@@ -30,6 +30,13 @@
   performs an explicit modulo-`r` reduction for SHA-256 digests, so roots above
   the modulus no longer fail `validate_groth16_contract`. The circuit adapters
   in `zk::circuits` and `zk::advanced` use the canonical helpers. (#570)
+- **Breaking for `StorageWorld` users.** `add_component` now returns
+  `Result<(), CougrError>` and rejects unknown or despawned entities with
+  `EntityNotFound`; adding to an unloaded live entity reads its component-type
+  list without loading component data. `despawn_entity` now returns `false`
+  when the entity is unknown or already despawned. Removed components are
+  deleted from persistent storage on `flush()`. This also fixes adds to an
+  unloaded entity truncating its stored component list.
 - **Breaking for `examples/blind_auction` users.** `AuctionConfig` adds the
   `admin`, `commit_deadline`, and `reveal_deadline` fields, which changes its
   stored layout. `init_auction` now takes those values, requires admin auth,

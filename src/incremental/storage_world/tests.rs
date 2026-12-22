@@ -77,7 +77,9 @@ fn test_add_and_get_component() {
         let eid = world.spawn_entity(&env);
 
         let data = Bytes::from_array(&env, &[1, 2, 3, 4]);
-        world.add_component(&env, eid, symbol_short!("pos"), data.clone());
+        world
+            .add_component(&env, eid, symbol_short!("pos"), data.clone())
+            .unwrap();
 
         assert!(world.has_component(eid, &symbol_short!("pos")));
         assert_eq!(world.get_component(eid, &symbol_short!("pos")), Some(data));
@@ -95,7 +97,9 @@ fn test_remove_component() {
         let eid = world.spawn_entity(&env);
 
         let data = Bytes::from_array(&env, &[1]);
-        world.add_component(&env, eid, symbol_short!("pos"), data);
+        world
+            .add_component(&env, eid, symbol_short!("pos"), data)
+            .unwrap();
 
         assert!(world.remove_component(eid, &symbol_short!("pos")));
         assert!(!world.has_component(eid, &symbol_short!("pos")));
@@ -113,10 +117,14 @@ fn test_despawn_entity() {
         let eid = world.spawn_entity(&env);
 
         let data = Bytes::from_array(&env, &[1]);
-        world.add_component(&env, eid, symbol_short!("pos"), data.clone());
-        world.add_component(&env, eid, symbol_short!("vel"), data);
+        world
+            .add_component(&env, eid, symbol_short!("pos"), data.clone())
+            .unwrap();
+        world
+            .add_component(&env, eid, symbol_short!("vel"), data)
+            .unwrap();
 
-        world.despawn_entity(&env, eid);
+        assert!(world.despawn_entity(&env, eid));
         assert!(!world.has_component(eid, &symbol_short!("pos")));
         assert!(!world.has_component(eid, &symbol_short!("vel")));
         assert_eq!(world.entity_count(), 0);
@@ -133,7 +141,9 @@ fn test_flush_and_reload() {
             let mut world = StorageWorld::load_metadata(&env).unwrap();
             let eid = world.spawn_entity(&env);
             let data = Bytes::from_array(&env, &[42, 43]);
-            world.add_component(&env, eid, symbol_short!("pos"), data);
+            world
+                .add_component(&env, eid, symbol_short!("pos"), data)
+                .unwrap();
             world.flush(&env);
         }
 
@@ -160,14 +170,16 @@ fn test_flush_despawn_removes_storage() {
             let mut world = StorageWorld::load_metadata(&env).unwrap();
             let eid = world.spawn_entity(&env);
             let data = Bytes::from_array(&env, &[1]);
-            world.add_component(&env, eid, symbol_short!("pos"), data);
+            world
+                .add_component(&env, eid, symbol_short!("pos"), data)
+                .unwrap();
             world.flush(&env);
         }
 
         {
             let mut world = StorageWorld::load_metadata(&env).unwrap();
             world.load_entity(&env, 1).unwrap();
-            world.despawn_entity(&env, 1);
+            assert!(world.despawn_entity(&env, 1));
             world.flush(&env);
         }
 
@@ -190,30 +202,36 @@ fn test_incremental_update() {
             let mut world = StorageWorld::load_metadata(&env).unwrap();
             let e1 = world.spawn_entity(&env);
             let e2 = world.spawn_entity(&env);
-            world.add_component(
-                &env,
-                e1,
-                symbol_short!("pos"),
-                Bytes::from_array(&env, &[10]),
-            );
-            world.add_component(
-                &env,
-                e2,
-                symbol_short!("pos"),
-                Bytes::from_array(&env, &[20]),
-            );
+            world
+                .add_component(
+                    &env,
+                    e1,
+                    symbol_short!("pos"),
+                    Bytes::from_array(&env, &[10]),
+                )
+                .unwrap();
+            world
+                .add_component(
+                    &env,
+                    e2,
+                    symbol_short!("pos"),
+                    Bytes::from_array(&env, &[20]),
+                )
+                .unwrap();
             world.flush(&env);
         }
 
         {
             let mut world = StorageWorld::load_metadata(&env).unwrap();
             world.load_entity(&env, 1).unwrap();
-            world.add_component(
-                &env,
-                1,
-                symbol_short!("pos"),
-                Bytes::from_array(&env, &[99]),
-            );
+            world
+                .add_component(
+                    &env,
+                    1,
+                    symbol_short!("pos"),
+                    Bytes::from_array(&env, &[99]),
+                )
+                .unwrap();
             world.flush(&env);
         }
 
@@ -235,6 +253,203 @@ fn test_incremental_update() {
 }
 
 #[test]
+fn test_add_to_unloaded_entity_preserves_component_list() {
+    let env = Env::default();
+    let contract_id = env.register(TestContract, ());
+
+    env.as_contract(&contract_id, || {
+        let mut world = StorageWorld::load_metadata(&env).unwrap();
+        let existing = world.spawn_entity(&env);
+        let empty = world.spawn_entity(&env);
+        world
+            .add_component(&env, existing, symbol_short!("pos"), bytes(&env, 1))
+            .unwrap();
+        world
+            .add_component(&env, existing, symbol_short!("vel"), bytes(&env, 2))
+            .unwrap();
+        world.flush(&env);
+        assert_eq!(empty, 2);
+    });
+
+    env.as_contract(&contract_id, || {
+        let mut world = StorageWorld::load_metadata(&env).unwrap();
+        world
+            .add_component(&env, 1, symbol_short!("health"), bytes(&env, 3))
+            .unwrap();
+        world
+            .add_component(&env, 2, symbol_short!("marker"), bytes(&env, 4))
+            .unwrap();
+        world.flush(&env);
+    });
+
+    env.as_contract(&contract_id, || {
+        let mut world = StorageWorld::load_metadata(&env).unwrap();
+        world.load_entities(&env, &[1, 2]).unwrap();
+        assert!(world.has_component(1, &symbol_short!("pos")));
+        assert!(world.has_component(1, &symbol_short!("vel")));
+        assert!(world.has_component(1, &symbol_short!("health")));
+        assert!(world.has_component(2, &symbol_short!("marker")));
+    });
+}
+
+#[test]
+fn test_remove_component_flush_deletes_storage_entry() {
+    let env = Env::default();
+    let contract_id = env.register(TestContract, ());
+
+    env.as_contract(&contract_id, || {
+        let mut world = StorageWorld::load_metadata(&env).unwrap();
+        let entity_id = world.spawn_entity(&env);
+        world
+            .add_component(&env, entity_id, symbol_short!("pos"), bytes(&env, 1))
+            .unwrap();
+        world.flush(&env);
+    });
+
+    env.as_contract(&contract_id, || {
+        let mut world = StorageWorld::load_metadata(&env).unwrap();
+        world.load_entity(&env, 1).unwrap();
+        assert!(world.remove_component(1, &symbol_short!("pos")));
+        world.flush(&env);
+
+        let component_key = (Symbol::new(&env, "cougr_cmp"), 1u32, symbol_short!("pos"));
+        assert!(!env.storage().persistent().has(&component_key));
+    });
+}
+
+#[test]
+fn test_remove_then_readd_component_preserves_storage_entry() {
+    let env = Env::default();
+    let contract_id = env.register(TestContract, ());
+
+    env.as_contract(&contract_id, || {
+        let mut world = StorageWorld::load_metadata(&env).unwrap();
+        let entity_id = world.spawn_entity(&env);
+        world
+            .add_component(&env, entity_id, symbol_short!("pos"), bytes(&env, 1))
+            .unwrap();
+        world.flush(&env);
+    });
+
+    env.as_contract(&contract_id, || {
+        let mut world = StorageWorld::load_metadata(&env).unwrap();
+        world.load_entity(&env, 1).unwrap();
+        assert!(world.remove_component(1, &symbol_short!("pos")));
+        world
+            .add_component(&env, 1, symbol_short!("pos"), bytes(&env, 2))
+            .unwrap();
+        world.flush(&env);
+
+        let component_key = (Symbol::new(&env, "cougr_cmp"), 1u32, symbol_short!("pos"));
+        assert!(env.storage().persistent().has(&component_key));
+    });
+
+    env.as_contract(&contract_id, || {
+        let mut world = StorageWorld::load_metadata(&env).unwrap();
+        world.load_entity(&env, 1).unwrap();
+        assert_eq!(
+            world.get_component(1, &symbol_short!("pos")),
+            Some(bytes(&env, 2))
+        );
+    });
+}
+
+#[test]
+fn test_add_component_rejects_unknown_and_despawned_entities() {
+    let env = Env::default();
+    let contract_id = env.register(TestContract, ());
+
+    env.as_contract(&contract_id, || {
+        let mut world = StorageWorld::load_metadata(&env).unwrap();
+        let version = world.version();
+        let count = world.entity_count();
+        assert_eq!(
+            world.add_component(&env, 1, symbol_short!("pos"), bytes(&env, 1)),
+            Err(CougrError::EntityNotFound)
+        );
+        assert_eq!(world.version(), version);
+        assert_eq!(world.entity_count(), count);
+
+        let entity_id = world.spawn_entity(&env);
+        world.flush(&env);
+        assert_eq!(entity_id, 1);
+    });
+
+    env.as_contract(&contract_id, || {
+        let mut world = StorageWorld::load_metadata(&env).unwrap();
+        assert!(world.despawn_entity(&env, 1));
+        world.flush(&env);
+    });
+
+    env.as_contract(&contract_id, || {
+        let mut world = StorageWorld::load_metadata(&env).unwrap();
+        let version = world.version();
+        let count = world.entity_count();
+        assert_eq!(
+            world.add_component(&env, 1, symbol_short!("pos"), bytes(&env, 1)),
+            Err(CougrError::EntityNotFound)
+        );
+        assert_eq!(world.version(), version);
+        assert_eq!(world.entity_count(), count);
+    });
+}
+
+#[test]
+fn test_add_component_rejects_entity_despawned_in_same_invocation() {
+    let env = Env::default();
+    let contract_id = env.register(TestContract, ());
+
+    env.as_contract(&contract_id, || {
+        let mut world = StorageWorld::load_metadata(&env).unwrap();
+        let entity_id = world.spawn_entity(&env);
+        world
+            .add_component(&env, entity_id, symbol_short!("pos"), bytes(&env, 1))
+            .unwrap();
+        world.flush(&env);
+    });
+
+    env.as_contract(&contract_id, || {
+        let mut world = StorageWorld::load_metadata(&env).unwrap();
+        world.load_entity(&env, 1).unwrap();
+        assert!(world.despawn_entity(&env, 1));
+        let version = world.version();
+        let count = world.entity_count();
+        assert_eq!(
+            world.add_component(&env, 1, symbol_short!("vel"), bytes(&env, 2)),
+            Err(CougrError::EntityNotFound)
+        );
+        assert_eq!(world.version(), version);
+        assert_eq!(world.entity_count(), count);
+        world.flush(&env);
+
+        let component_key = (Symbol::new(&env, "cougr_cmp"), 1u32, symbol_short!("pos"));
+        assert!(!env.storage().persistent().has(&component_key));
+    });
+}
+
+#[test]
+fn test_despawn_invalid_or_twice_does_not_change_metadata() {
+    let env = Env::default();
+    let contract_id = env.register(TestContract, ());
+
+    env.as_contract(&contract_id, || {
+        let mut world = StorageWorld::load_metadata(&env).unwrap();
+        assert!(!world.despawn_entity(&env, 1));
+        assert_eq!(world.entity_count(), 0);
+        assert_eq!(world.version(), 0);
+
+        let entity_id = world.spawn_entity(&env);
+        world.flush(&env);
+        assert!(world.despawn_entity(&env, entity_id));
+        let version = world.version();
+        let count = world.entity_count();
+        assert!(!world.despawn_entity(&env, entity_id));
+        assert_eq!(world.entity_count(), count);
+        assert_eq!(world.version(), version);
+    });
+}
+
+#[test]
 fn test_version_tracking() {
     let env = Env::default();
     let contract_id = env.register(TestContract, ());
@@ -244,12 +459,14 @@ fn test_version_tracking() {
         assert_eq!(world.version(), 0);
 
         let eid = world.spawn_entity(&env);
-        world.add_component(
-            &env,
-            eid,
-            symbol_short!("pos"),
-            Bytes::from_array(&env, &[1]),
-        );
+        world
+            .add_component(
+                &env,
+                eid,
+                symbol_short!("pos"),
+                Bytes::from_array(&env, &[1]),
+            )
+            .unwrap();
         let v1 = world.version();
         assert!(v1 > 0);
 
@@ -267,18 +484,22 @@ fn test_to_simple_world() {
         let mut world = StorageWorld::load_metadata(&env).unwrap();
         let e1 = world.spawn_entity(&env);
         let e2 = world.spawn_entity(&env);
-        world.add_component(
-            &env,
-            e1,
-            symbol_short!("pos"),
-            Bytes::from_array(&env, &[1, 2]),
-        );
-        world.add_component(
-            &env,
-            e2,
-            symbol_short!("vel"),
-            Bytes::from_array(&env, &[3, 4]),
-        );
+        world
+            .add_component(
+                &env,
+                e1,
+                symbol_short!("pos"),
+                Bytes::from_array(&env, &[1, 2]),
+            )
+            .unwrap();
+        world
+            .add_component(
+                &env,
+                e2,
+                symbol_short!("vel"),
+                Bytes::from_array(&env, &[3, 4]),
+            )
+            .unwrap();
 
         let simple = world.to_simple_world(&env);
         assert!(simple.has_component(e1, &symbol_short!("pos")));
@@ -348,18 +569,22 @@ fn test_namespaces_isolate_storage_worlds() {
         let entity_a_second = world_a.spawn_entity(&env);
         let entity_b = world_b.spawn_entity(&env);
 
-        world_a.add_component(
-            &env,
-            entity_a,
-            symbol_short!("pos"),
-            Bytes::from_array(&env, &[1]),
-        );
-        world_b.add_component(
-            &env,
-            entity_b,
-            symbol_short!("pos"),
-            Bytes::from_array(&env, &[2]),
-        );
+        world_a
+            .add_component(
+                &env,
+                entity_a,
+                symbol_short!("pos"),
+                Bytes::from_array(&env, &[1]),
+            )
+            .unwrap();
+        world_b
+            .add_component(
+                &env,
+                entity_b,
+                symbol_short!("pos"),
+                Bytes::from_array(&env, &[2]),
+            )
+            .unwrap();
         world_a.flush(&env);
         world_b.flush(&env);
 
@@ -395,12 +620,14 @@ fn test_default_namespace_preserves_existing_keys() {
     env.as_contract(&contract_id, || {
         let mut world = StorageWorld::load_metadata(&env).unwrap();
         let entity_id = world.spawn_entity(&env);
-        world.add_component(
-            &env,
-            entity_id,
-            symbol_short!("pos"),
-            Bytes::from_array(&env, &[1]),
-        );
+        world
+            .add_component(
+                &env,
+                entity_id,
+                symbol_short!("pos"),
+                Bytes::from_array(&env, &[1]),
+            )
+            .unwrap();
         world.flush(&env);
 
         let metadata_key = Symbol::new(&env, "cougr_meta");
@@ -506,11 +733,21 @@ fn seed_four_entities(env: &Env) {
     for _ in 0..4 {
         world.spawn_entity(env);
     }
-    world.add_component(env, 1, symbol_short!("pos"), bytes(env, 10));
-    world.add_component(env, 1, symbol_short!("vel"), bytes(env, 11));
-    world.add_component(env, 2, symbol_short!("pos"), bytes(env, 20));
-    world.add_component(env, 3, symbol_short!("pos"), bytes(env, 30));
-    world.add_component(env, 4, symbol_short!("vel"), bytes(env, 40));
+    world
+        .add_component(env, 1, symbol_short!("pos"), bytes(env, 10))
+        .unwrap();
+    world
+        .add_component(env, 1, symbol_short!("vel"), bytes(env, 11))
+        .unwrap();
+    world
+        .add_component(env, 2, symbol_short!("pos"), bytes(env, 20))
+        .unwrap();
+    world
+        .add_component(env, 3, symbol_short!("pos"), bytes(env, 30))
+        .unwrap();
+    world
+        .add_component(env, 4, symbol_short!("vel"), bytes(env, 40))
+        .unwrap();
     world.flush(env);
 }
 
@@ -639,6 +876,12 @@ fn test_apply_simple_world_skips_unspawned_component_free_ids() {
         assert_eq!(world.entity_count(), 1);
         assert!(!world.entity_ids_page(&env, 0).unwrap().contains(skipped));
         assert!(world.has_component(kept, &symbol_short!("pos")));
+        assert_eq!(
+            world.add_component(&env, skipped, symbol_short!("pos"), bytes(&env, 2)),
+            Err(CougrError::EntityNotFound)
+        );
+        assert!(!world.despawn_entity(&env, skipped));
+        assert_eq!(world.entity_count(), 1);
     });
 }
 
@@ -662,7 +905,9 @@ fn test_apply_simple_world_rejects_stale_view() {
         // The world changed after the view was built.
         let mut view = world.to_simple_world(&env);
         view.despawn_entity(1);
-        world.add_component(&env, 2, symbol_short!("vel"), bytes(&env, 1));
+        world
+            .add_component(&env, 2, symbol_short!("vel"), bytes(&env, 1))
+            .unwrap();
         assert_eq!(
             world.apply_simple_world(&env, &view),
             Err(CougrError::StaleWorldView)

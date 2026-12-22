@@ -28,12 +28,15 @@ fn entity_bucket_number(entity_id: EntityId) -> u32 {
     entity_id.saturating_sub(1) / ENTITY_BUCKET_SIZE
 }
 
-/// World that reads/writes individual entities from Soroban persistent storage.
+/// Stable `StorageWorld` that reads/writes individual entities from Soroban
+/// persistent storage.
 ///
 /// Only dirty state is written back on `flush()`. Entities must be explicitly
-/// loaded before they can be queried or modified. A world namespace is selected
-/// by the contract author, not supplied by callers. Use distinct constant
-/// symbols when a contract stores more than one world.
+/// loaded before they can be queried. Adding a component to an unloaded entity
+/// reads its component-type list, but not its component data, to preserve the
+/// existing list. A world namespace is selected by the contract author, not
+/// supplied by callers. Use distinct constant symbols when a contract stores
+/// more than one world.
 pub struct StorageWorld {
     metadata: WorldMetadata,
     namespace: Symbol,
@@ -152,21 +155,31 @@ impl StorageWorld {
         entity_id
     }
 
-    /// Add a component to an entity.
+    /// Add a component to a live entity.
+    ///
+    /// For an unloaded entity, this reads its stored component-type list but
+    /// does not load component data. Returns `EntityNotFound` if the entity
+    /// does not exist or was despawned during this invocation.
     pub fn add_component(
         &mut self,
         env: &Env,
         entity_id: EntityId,
         component_type: Symbol,
         data: Bytes,
-    ) {
-        self.ensure_loaded_entity(env, entity_id, &component_type);
+    ) -> Result<(), CougrError> {
+        if entity_id >= self.metadata.next_entity_id || self.dirty.despawned().contains(&entity_id)
+        {
+            return Err(CougrError::EntityNotFound);
+        }
+
+        self.ensure_loaded_entity(env, entity_id, &component_type)?;
         self.upsert_loaded_component(entity_id, &component_type, data);
 
         self.metadata.version += 1;
         self.dirty.mark_entity_dirty(entity_id);
         self.dirty.mark_component_dirty(entity_id, component_type);
         self.dirty.mark_meta_dirty();
+        Ok(())
     }
 
     /// Get a component's data from loaded state.
@@ -200,13 +213,26 @@ impl StorageWorld {
         self.metadata.version += 1;
         self.dirty.mark_entity_dirty(entity_id);
         self.dirty
-            .mark_component_dirty(entity_id, component_type.clone());
+            .mark_component_removed(entity_id, component_type.clone());
         self.dirty.mark_meta_dirty();
         true
     }
 
     /// Despawn an entity, removing all its components.
-    pub fn despawn_entity(&mut self, env: &Env, entity_id: EntityId) {
+    ///
+    /// Returns `false` without changing world state if the ID is unknown or
+    /// the entity was already despawned during this invocation.
+    pub fn despawn_entity(&mut self, env: &Env, entity_id: EntityId) -> bool {
+        if entity_id >= self.metadata.next_entity_id || self.dirty.despawned().contains(&entity_id)
+        {
+            return false;
+        }
+
+        let entity_key = keys::entity_key(env, &self.namespace, entity_id);
+        if !self.dirty.is_new_entity(entity_id) && !env.storage().persistent().has(&entity_key) {
+            return false;
+        }
+
         let bucket_number = entity_bucket_number(entity_id);
         let bucket_index = self.load_entity_bucket(env, bucket_number);
 
@@ -219,7 +245,7 @@ impl StorageWorld {
             }
         }
         let Some(slot) = slot else {
-            return;
+            return false;
         };
         let last_index = bucket.entity_ids.len() - 1;
         if slot != last_index {
@@ -240,6 +266,7 @@ impl StorageWorld {
 
         self.dirty.mark_despawned(entity_id);
         self.dirty.mark_meta_dirty();
+        true
     }
 
     /// Flush all dirty state to Soroban persistent storage.
@@ -254,6 +281,7 @@ impl StorageWorld {
         self.flush_entity_buckets(env);
         self.flush_entity_component_lists(env);
         self.flush_components(env);
+        self.flush_removed_components(env);
         self.flush_despawned_entities(env);
         self.entity_buckets.clear();
         self.dirty.clear();
@@ -394,8 +422,10 @@ impl StorageWorld {
 
         for &entity_id in &baseline.loaded_entity_ids {
             match view.entity_components.get(entity_id) {
-                Some(view_types) => self.write_back_entity(env, view, entity_id, &view_types),
-                None => self.despawn_entity(env, entity_id),
+                Some(view_types) => self.write_back_entity(env, view, entity_id, &view_types)?,
+                None => {
+                    self.despawn_entity(env, entity_id);
+                }
             }
         }
 
@@ -408,7 +438,7 @@ impl StorageWorld {
             if let Some(view_types) = view.entity_components.get(entity_id) {
                 self.metadata.next_entity_id = entity_id;
                 self.spawn_entity(env);
-                self.write_back_entity(env, view, entity_id, &view_types);
+                self.write_back_entity(env, view, entity_id, &view_types)?;
             }
         }
 
@@ -531,7 +561,7 @@ impl StorageWorld {
         view: &SimpleWorld,
         entity_id: EntityId,
         view_types: &soroban_sdk::Vec<Symbol>,
-    ) {
+    ) -> Result<(), CougrError> {
         if let Some(entity_index) = loaded_entity_index(&self.loaded_entities, entity_id) {
             let stored_types = self.loaded_entities[entity_index].component_types.clone();
             for component_type in stored_types.iter() {
@@ -546,9 +576,10 @@ impl StorageWorld {
                 continue;
             };
             if self.get_component(entity_id, &component_type).as_ref() != Some(&data) {
-                self.add_component(env, entity_id, component_type, data);
+                self.add_component(env, entity_id, component_type, data)?;
             }
         }
+        Ok(())
     }
 
     fn load_entity_bucket(&mut self, env: &Env, bucket_number: u32) -> usize {
@@ -574,7 +605,12 @@ impl StorageWorld {
         self.entity_buckets.len() - 1
     }
 
-    fn ensure_loaded_entity(&mut self, env: &Env, entity_id: EntityId, component_type: &Symbol) {
+    fn ensure_loaded_entity(
+        &mut self,
+        env: &Env,
+        entity_id: EntityId,
+        component_type: &Symbol,
+    ) -> Result<(), CougrError> {
         if let Some(entity_index) = loaded_entity_index(&self.loaded_entities, entity_id) {
             if !component_types_contains(
                 &self.loaded_entities[entity_index].component_types,
@@ -584,15 +620,23 @@ impl StorageWorld {
                     .component_types
                     .push_back(component_type.clone());
             }
-            return;
+            return Ok(());
         }
 
-        let mut component_types = soroban_sdk::Vec::new(env);
-        component_types.push_back(component_type.clone());
+        let key = keys::entity_key(env, &self.namespace, entity_id);
+        let mut component_types = env
+            .storage()
+            .persistent()
+            .get(&key)
+            .ok_or(CougrError::EntityNotFound)?;
+        if !component_types_contains(&component_types, component_type) {
+            component_types.push_back(component_type.clone());
+        }
         self.loaded_entities.push(LoadedEntity {
             entity_id,
             component_types,
         });
+        Ok(())
     }
 
     fn upsert_loaded_component(
@@ -662,6 +706,13 @@ impl StorageWorld {
                     .persistent()
                     .set(&key, &self.loaded_components[component_index].data);
             }
+        }
+    }
+
+    fn flush_removed_components(&self, env: &Env) {
+        for (entity_id, component_type) in self.dirty.removed_components() {
+            let key = keys::component_key(env, &self.namespace, *entity_id, component_type);
+            env.storage().persistent().remove(&key);
         }
     }
 

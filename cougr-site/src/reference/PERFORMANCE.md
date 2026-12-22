@@ -93,7 +93,7 @@ Each additional component costs about 84 bytes, of which 8 are payload: the rest
 
 Plan the move when the projected peak entity count for your component shape passes about half of the "largest world the host accepts" column, or when `encoded_size()` passes about half of your `max_bytes`. Below that, a single instance entry is simple and cheap to reason about. Above it, every invocation pays to read and rewrite tens of kilobytes, and one busy session can push the world over the cap.
 
-`StorageWorld` (`cougr_core::runtime::StorageWorld`) keeps each entity in its own persistent entry and writes only dirty entities on `flush()`, so no single entry grows with the world. Its persistence still has open consistency issues; check the issue tracker before you migrate.
+The Stable `StorageWorld` (`cougr_core::runtime::StorageWorld`) keeps each entity in its own persistent entry and writes only dirty entities on `flush()`, so no single entry grows with the world. Adding a component to an unloaded entity reads its component-type list to preserve existing components, but does not read their data. Load the entity first if the caller also needs its component data.
 
 ## Scheduler Tradeoffs
 

@@ -13,6 +13,7 @@ use soroban_sdk::Symbol;
 pub struct DirtyTracker {
     dirty_entities: Vec<EntityId>,
     dirty_components: Vec<(EntityId, Symbol)>,
+    removed_components: Vec<(EntityId, Symbol)>,
     despawned: Vec<EntityId>,
     new_entities: Vec<EntityId>,
     meta_dirty: bool,
@@ -24,6 +25,7 @@ impl DirtyTracker {
         Self {
             dirty_entities: Vec::new(),
             dirty_components: Vec::new(),
+            removed_components: Vec::new(),
             despawned: Vec::new(),
             new_entities: Vec::new(),
             meta_dirty: false,
@@ -40,8 +42,18 @@ impl DirtyTracker {
     /// Mark a specific component on an entity as needing a flush.
     pub fn mark_component_dirty(&mut self, entity_id: EntityId, component_type: Symbol) {
         let entry = (entity_id, component_type);
+        self.removed_components.retain(|removed| removed != &entry);
         if !self.dirty_components.contains(&entry) {
             self.dirty_components.push(entry);
+        }
+    }
+
+    /// Mark a specific component on an entity for removal during flush.
+    pub fn mark_component_removed(&mut self, entity_id: EntityId, component_type: Symbol) {
+        let entry = (entity_id, component_type);
+        self.dirty_components.retain(|dirty| dirty != &entry);
+        if !self.removed_components.contains(&entry) {
+            self.removed_components.push(entry);
         }
     }
 
@@ -70,6 +82,7 @@ impl DirtyTracker {
         self.meta_dirty
             || !self.dirty_entities.is_empty()
             || !self.dirty_components.is_empty()
+            || !self.removed_components.is_empty()
             || !self.despawned.is_empty()
             || !self.new_entities.is_empty()
     }
@@ -84,6 +97,11 @@ impl DirtyTracker {
         &self.dirty_components
     }
 
+    /// Get specific components whose storage entries need removal.
+    pub fn removed_components(&self) -> &[(EntityId, Symbol)] {
+        &self.removed_components
+    }
+
     /// Get despawned entities.
     pub fn despawned(&self) -> &[EntityId] {
         &self.despawned
@@ -95,6 +113,11 @@ impl DirtyTracker {
         &self.new_entities
     }
 
+    /// Returns true if the entity was spawned since the last flush.
+    pub fn is_new_entity(&self, entity_id: EntityId) -> bool {
+        self.new_entities.contains(&entity_id)
+    }
+
     /// Whether metadata needs flushing.
     pub fn is_meta_dirty(&self) -> bool {
         self.meta_dirty
@@ -104,6 +127,7 @@ impl DirtyTracker {
     pub fn clear(&mut self) {
         self.dirty_entities.clear();
         self.dirty_components.clear();
+        self.removed_components.clear();
         self.despawned.clear();
         self.new_entities.clear();
         self.meta_dirty = false;
@@ -173,6 +197,7 @@ mod tests {
         let mut tracker = DirtyTracker::new();
         tracker.mark_entity_dirty(1);
         tracker.mark_component_dirty(1, symbol_short!("pos"));
+        tracker.mark_component_removed(1, symbol_short!("vel"));
         tracker.mark_despawned(2);
         tracker.mark_new_entity(3);
         assert!(tracker.is_dirty());
@@ -181,8 +206,20 @@ mod tests {
         assert!(!tracker.is_dirty());
         assert!(tracker.dirty_entities().is_empty());
         assert!(tracker.dirty_components().is_empty());
+        assert!(tracker.removed_components().is_empty());
         assert!(tracker.despawned().is_empty());
         assert!(tracker.new_entities().is_empty());
         assert!(!tracker.is_meta_dirty());
+    }
+
+    #[test]
+    fn test_readding_component_cancels_removal() {
+        let mut tracker = DirtyTracker::new();
+        let component_type = symbol_short!("pos");
+        tracker.mark_component_removed(1, component_type.clone());
+        tracker.mark_component_dirty(1, component_type.clone());
+
+        assert!(tracker.removed_components().is_empty());
+        assert_eq!(tracker.dirty_components(), &[(1, component_type)]);
     }
 }
